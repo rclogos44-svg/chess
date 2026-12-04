@@ -382,3 +382,6 @@ h1 { margin: 0 0 4px; font-size: 30px; letter-spacing: -0.5px; }
   .evalbar { width: 16px; }
   .board-row { gap: 4px; }
 }
+
+.style-chips { grid-template-columns: repeat(3, 1fr); margin-bottom: 6px; }
+.style-chips button { font-size: 13px; }

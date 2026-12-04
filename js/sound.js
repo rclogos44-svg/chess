@@ -197,21 +197,118 @@
     },
   };
 
+  // ===================================================================
+  // Sound styles for the jingles (piece sounds always stay wooden).
+  // Each style is an instrument; every jingle is a short phrase of notes.
+  // ===================================================================
+  const INSTRUMENTS = {
+    // warm wooden marimba bar: fundamental + its characteristic ~4x and ~9x partials, soft mallet
+    wood(b, sr, t, m, dur, g) {
+      const f = N(m), dec = Math.max(0.12, dur * 0.55);
+      contact(b, sr, t, Math.min(f * 2.5, 4000), 1, 0.0015, 0.35 * g);
+      modes(b, sr, t, [[f, 1, dec], [f * 3.93, 0.3, dec * 0.22], [f * 9.2, 0.07, dec * 0.08]], 0.5 * g);
+    },
+    // piano: slightly inharmonic partials, two detuned strings, hammer knock
+    piano(b, sr, t, m, dur, g) {
+      const f = N(m), d = Math.max(0.35, dur * 1.4), list = [];
+      for (let n = 1; n <= 8; n++) {
+        const fn = f * n * Math.sqrt(1 + 0.0004 * n * n);
+        if (fn > 12000) break;
+        const a = (n === 1 ? 1 : 0.55 / Math.pow(n, 1.1));
+        list.push([fn, a, d / (1 + 0.35 * (n - 1))]);
+        if (n <= 3) list.push([fn * 1.0016, a * 0.45, d / (1 + 0.35 * (n - 1))]);
+      }
+      contact(b, sr, t, Math.min(f * 3, 5000), 0.9, 0.0012, 0.25 * g);
+      modes(b, sr, t, list, 0.38 * g);
+    },
+    // 8-bit style square wave with a little pitch blip at the start
+    arcade(b, sr, t, m, dur, g) {
+      const f0 = N(m), i0 = Math.floor(t * sr), n = Math.min(b.length - i0, Math.floor((dur + 0.05) * sr));
+      let ph = 0;
+      for (let i = 0; i < n; i++) {
+        const tt = i / sr;
+        const f = f0 * (1 + 0.06 * Math.exp(-tt / 0.012));
+        ph += f / sr;
+        const sq = (ph % 1) < 0.5 ? 1 : -1;
+        const env = Math.min(1, tt / 0.002) * (tt < dur ? 1 - 0.35 * (tt / dur) : Math.max(0, 0.65 * (1 - (tt - dur) / 0.05)));
+        b[i0 + i] += 0.16 * g * sq * env;
+      }
+    },
+    // gentle sine "pops" with a soft attack
+    soft(b, sr, t, m, dur, g) {
+      const f = N(m - 12), i0 = Math.floor(t * sr), n = Math.min(b.length - i0, Math.floor((dur * 1.2 + 0.1) * sr));
+      let ph = 0;
+      for (let i = 0; i < n; i++) {
+        const tt = i / sr;
+        ph += 2 * Math.PI * f * (1 + 0.02 * Math.exp(-tt / 0.02)) / sr;
+        const env = Math.min(1, tt / 0.006) * Math.exp(-tt / Math.max(0.08, dur * 0.6));
+        b[i0 + i] += 0.5 * g * (Math.sin(ph) + 0.15 * Math.sin(2 * ph)) * env;
+      }
+    },
+  };
+  // extra shimmer for brilliant / checkmate, per style
+  const SPARKLE = {
+    wood(b, sr, t) { for (let i = 0; i < 10; i++) INSTRUMENTS.wood(b, sr, t + i * 0.045, 96 + [0, 4, 7, 12, 7, 4, 0, 4, 7, 12][i], 0.15, 0.35 * (1 - i / 12)); },
+    piano(b, sr, t) { for (let i = 0; i < 8; i++) INSTRUMENTS.piano(b, sr, t + i * 0.06, 96 + [0, 4, 7, 11, 12, 11, 7, 12][i], 0.2, 0.25 * (1 - i / 10)); },
+    arcade(b, sr, t) { for (let i = 0; i < 12; i++) INSTRUMENTS.arcade(b, sr, t + i * 0.035, 84 + [0, 4, 7, 12, 16, 19, 24, 19, 16, 12, 16, 24][i], 0.03, 0.5 * (1 - i / 14)); },
+    soft(b, sr, t) { for (let i = 0; i < 6; i++) INSTRUMENTS.soft(b, sr, t + i * 0.08, 100 + [0, 4, 7, 12, 7, 12][i], 0.15, 0.3 * (1 - i / 8)); },
+  };
+  // [start time (s), MIDI note, duration (s), gain]
+  const PHRASES = {
+    start: { len: 1.0, notes: [[0, 67, 0.25, 0.9], [0.14, 72, 0.5, 1]] },
+    win: { len: 1.8, notes: [[0, 72, 0.3, 0.9], [0.11, 76, 0.3, 0.9], [0.22, 79, 0.3, 0.9], [0.33, 84, 0.9, 1], [0.33, 76, 0.9, 0.5]] },
+    lose: { len: 1.6, notes: [[0, 67, 0.35, 0.9], [0.22, 63, 0.35, 0.9], [0.44, 60, 0.9, 1], [0.44, 55, 0.9, 0.5]] },
+    draw: { len: 1.2, notes: [[0, 72, 0.3, 0.9], [0.2, 72, 0.3, 0.7], [0.4, 67, 0.6, 0.9]] },
+    checkmate: { len: 2.6, knock: 1.2, boom: true, sparkle: 0.85, notes: [[0.15, 60, 1.2, 0.7], [0.15, 64, 1.2, 0.6], [0.15, 67, 1.2, 0.6], [0.45, 72, 0.3, 0.8], [0.58, 76, 0.3, 0.8], [0.71, 79, 1.2, 0.9], [0.71, 84, 1.2, 0.6]] },
+    check: { len: 0.6, knock: 1, notes: [[0.04, 84, 0.18, 0.45], [0.12, 91, 0.25, 0.4]] },
+    promote: { len: 0.8, knock: 0.9, notes: [[0.05, 79, 0.12, 0.5], [0.11, 84, 0.12, 0.5], [0.17, 88, 0.12, 0.5], [0.23, 91, 0.4, 0.6]] },
+    brilliant: { len: 2.2, sparkle: 0.45, notes: [[0, 76, 0.3, 0.8], [0.06, 80, 0.3, 0.8], [0.12, 83, 0.3, 0.8], [0.18, 87, 0.3, 0.8], [0.26, 88, 1.0, 1], [0.26, 83, 1.0, 0.5], [0.26, 76, 1.0, 0.4]] },
+    great: { len: 1.2, notes: [[0, 81, 0.3, 0.9], [0.13, 88, 0.7, 1], [0.13, 84, 0.7, 0.4]] },
+    best: { len: 0.6, notes: [[0, 84, 0.18, 0.7], [0.08, 91, 0.35, 0.6]] },
+    book: { len: 0.4, notes: [[0, 79, 0.18, 0.5]] },
+    inaccuracy: { len: 0.6, notes: [[0, 74, 0.18, 0.7], [0.11, 72, 0.3, 0.7]] },
+    mistake: { len: 0.8, notes: [[0, 71, 0.2, 0.8], [0.14, 67, 0.45, 0.8]] },
+    miss: { len: 0.8, notes: [[0, 69, 0.12, 0.8], [0.1, 69, 0.12, 0.8], [0.22, 64, 0.45, 0.8]] },
+    blunder: { len: 1.3, boom: 0.5, notes: [[0, 62, 0.3, 0.9], [0.26, 56, 0.8, 1], [0.26, 50, 0.8, 0.5]] },
+    lowtime: { len: 0.15, notes: [[0, 93, 0.05, 0.5]] },
+  };
+  const STYLES = ['classic', 'wood', 'piano', 'arcade', 'soft'];
+  let style = 'classic';
+  const PIECE_SOUNDS = { move: 1, capture: 1, castle: 1, illegal: 1 };
+
+  function renderPhrase(kind, st, sr) {
+    const ph = PHRASES[kind];
+    const data = new Float32Array(Math.floor(ph.len * sr));
+    if (ph.knock) knock(data, sr, 0, ph.knock, kind === 'checkmate' ? 0.85 : 1);
+    if (ph.boom) boom(data, sr, kind === 'blunder' ? 0.26 : 0.01, kind === 'blunder' ? 110 : 120, kind === 'blunder' ? 55 : 48, kind === 'blunder' ? 0.35 : 0.8, kind === 'blunder' ? 0.25 : 0.45);
+    for (const [t, m, dur, g] of ph.notes) INSTRUMENTS[st](data, sr, t, m, dur, g);
+    if (ph.sparkle) SPARKLE[st](data, sr, ph.sparkle);
+    return { data, lvl: kind === 'checkmate' || kind === 'brilliant' ? 0.9 : kind === 'lowtime' || kind === 'book' ? 0.4 : 0.65 };
+  }
+
   function getBuffer(kind) {
     const a = ac(); if (!a) return null;
-    if (cache.has(kind)) return cache.get(kind);
-    const r = RECIPES[kind]; if (!r) return null;
-    const sr = a.sampleRate, len = Math.floor(r.len * sr);
-    const data = new Float32Array(len);
-    r.fn(data, sr);
+    const useStyle = style !== 'classic' && !PIECE_SOUNDS[kind] && PHRASES[kind];
+    const key = (useStyle ? style : 'classic') + ':' + kind;
+    if (cache.has(key)) return cache.get(key);
+    const sr = a.sampleRate;
+    let data, lvl;
+    if (useStyle) ({ data, lvl } = renderPhrase(kind, style, sr));
+    else {
+      const r = RECIPES[kind]; if (!r) return null;
+      data = new Float32Array(Math.floor(r.len * sr));
+      r.fn(data, sr);
+      lvl = r.lvl;
+    }
+    const len = data.length;
     let peak = 0;
     for (let i = 0; i < len; i++) peak = Math.max(peak, Math.abs(data[i]));
-    const g = peak > 0 ? r.lvl / peak : 1;
+    const g = peak > 0 ? lvl / peak : 1;
     const fade = Math.floor(0.02 * sr);
     for (let i = 0; i < len; i++) data[i] *= g * (i > len - fade ? (len - i) / fade : 1);
     const buf = a.createBuffer(1, len, sr);
     buf.getChannelData(0).set(data);
-    cache.set(kind, buf);
+    cache.set(key, buf);
     return buf;
   }
 
@@ -219,6 +316,9 @@
 
   const Sound = {
     kinds: Object.keys(RECIPES),
+    styles: STYLES,
+    setStyle(v) { if (STYLES.includes(v)) style = v; },
+    getStyle() { return style; },
     setEnabled(v) { enabled = v; },
     isEnabled() { return enabled; },
     setVolume(v) { volume = v; if (master) master.gain.value = v; },

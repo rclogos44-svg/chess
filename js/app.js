@@ -17,12 +17,13 @@
     del(k) { try { localStorage.removeItem('chessbots.' + k); } catch (e) { /* ignore */ } },
   };
   const settings = Object.assign(
-    { theme: 'green', legal: true, coords: true, anim: true, sound: true, volume: 90, autoQueen: false, chat: true, color: 'r', tc: 'none', botId: 'nora', feedback: false, evalBar: false },
+    { theme: 'green', legal: true, coords: true, anim: true, sound: true, volume: 90, autoQueen: false, chat: true, color: 'r', tc: 'none', botId: 'nora', feedback: false, evalBar: false, soundStyle: 'wood' },
     store.get('settings', {})
   );
   const saveSettings = () => store.set('settings', settings);
   Sound.setEnabled(settings.sound);
   Sound.setVolume(settings.volume / 100);
+  Sound.setStyle(settings.soundStyle);
 
   // ---------------------------------------------------------------- engine (worker with fallback)
   let worker = null, reqSeq = 0;
@@ -1244,7 +1245,22 @@
   }
 
   // ----- sound test (settings)
+  const STYLE_NAMES = { classic: '🔔 Classic', wood: '🪵 Wooden', piano: '🎹 Piano', arcade: '👾 Arcade', soft: '🫧 Soft' };
+  function renderStyleChips() {
+    $('styleChips').innerHTML = Sound.styles.map((st) => `<button data-style="${st}" class="${settings.soundStyle === st ? 'active' : ''}">${STYLE_NAMES[st]}</button>`).join('');
+    $('styleChips').querySelectorAll('button').forEach((b) => {
+      b.onclick = () => {
+        settings.soundStyle = b.dataset.style; saveSettings();
+        Sound.setStyle(settings.soundStyle);
+        renderStyleChips();
+        Sound.unlock();
+        Sound.play('great', true); // quick preview of the new style
+      };
+    });
+  }
+
   function renderSoundTest() {
+    renderStyleChips();
     const groups = [
       ['Moves', [['move', 'Move'], ['capture', 'Capture'], ['castle', 'Castle'], ['check', 'Check'], ['promote', 'Promote'], ['checkmate', 'Checkmate']]],
       ['Game', [['start', 'Game start'], ['win', 'Win'], ['lose', 'Loss'], ['draw', 'Draw'], ['lowtime', 'Low time'], ['illegal', 'Illegal']]],
