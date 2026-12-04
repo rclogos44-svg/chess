@@ -84,23 +84,63 @@
     }
   }
 
-  // A wooden piece set down on a wooden board.
-  const WOOD = [[118, 0.55, 0.028], [262, 0.4, 0.022], [540, 0.55, 0.016], [960, 0.38, 0.011], [1580, 0.26, 0.008], [2650, 0.14, 0.005], [3900, 0.07, 0.003]];
-  function knock(b, sr, t, g, pitch) {
-    noise(b, sr, t, 0.0022, 0.9 * g, 5500, 300);
-    modes(b, sr, t, WOOD, g, pitch);
-    boom(b, sr, t, 180 * (pitch || 1), 95, 0.35 * g, 0.03);
+  // Biquad band-pass filtered noise burst (the "contact" transient of wood on wood).
+  function contact(buf, sr, t0, fc, q, decay, gain, lpMul) {
+    const i0 = Math.floor(t0 * sr), n = Math.min(buf.length - i0, Math.floor(decay * 9 * sr));
+    const w0 = 2 * Math.PI * fc / sr, alpha = Math.sin(w0) / (2 * q), cw = Math.cos(w0);
+    const a0 = 1 + alpha, b0 = alpha / a0, b2 = -alpha / a0, a1 = -2 * cw / a0, a2 = (1 - alpha) / a0;
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0, l1 = 0, l2 = 0;
+    const k = Math.exp(-1 / (decay * sr));
+    const al = 1 - Math.exp(-2 * Math.PI * Math.min(fc * (lpMul || 2.2), 9000) / sr);
+    let env = 1;
+    for (let i = 0; i < n; i++) {
+      const x = rnd() * env;
+      const y = b0 * x + b2 * x2 - a1 * y1 - a2 * y2;
+      x2 = x1; x1 = x; y2 = y1; y1 = y;
+      l1 += al * (y - l1); l2 += al * (l1 - l2); // gentle 2-pole low-pass: no hiss
+      buf[i0 + i] += gain * l2;
+      env *= k;
+    }
   }
-  // Piece striking another piece (higher, harder) — used for captures.
-  const CLACK = [[820, 0.5, 0.012], [1390, 0.45, 0.01], [2210, 0.35, 0.007], [3320, 0.22, 0.005], [4700, 0.1, 0.003]];
-  function clack(b, sr, t, g) { noise(b, sr, t, 0.0016, 1.1 * g, 8000, 900); modes(b, sr, t, CLACK, g); }
+
+  /*
+   * A wooden piece hitting wood. Modelled on measurements of real recordings:
+   * a very short band-limited contact burst, then a dense cluster of short-lived,
+   * inharmonic body resonances (mostly 400-1000 Hz, a few around 1.2-1.6 kHz),
+   * a faint low board thump, and almost nothing above ~3 kHz.
+   */
+  function woodHit(b, sr, t, g, o) {
+    o = o || {};
+    const lo = o.lo || 420, hi = o.hi || 980, n = o.n || 16;
+    contact(b, sr, t, o.fc || 820, o.q || 0.8, o.click || 0.0012, 4 * g, o.lp);
+    const list = [];
+    for (let i = 0; i < n; i++) {
+      const f = lo * Math.pow(hi / lo, (i + 0.5 + rnd() * 0.45) / n);
+      list.push([f, 0.55 + 0.45 * Math.abs(rnd()), (o.decay || 0.0055) * (0.7 + 0.6 * Math.abs(rnd())) * Math.pow(600 / f, 0.3)]);
+    }
+    for (let i = 0; i < (o.nHigh || 3); i++) {
+      const f = (o.highLo || 1300) * (1 + 0.3 * i / 2 + 0.04 * rnd());
+      list.push([f, 0.3 * (o.bright || 1), 0.003 + 0.002 * Math.abs(rnd())]);
+    }
+    modes(b, sr, t, list, (o.body || 0.09) * g);
+    boom(b, sr, t, o.thump || 85, 50, (o.thumpGain || 0.06) * g, 0.018);
+  }
+  // Standard piece placement
+  function knock(b, sr, t, g, pitch) {
+    const p = pitch || 1;
+    woodHit(b, sr, t, g, { lo: 430 * p, hi: 950 * p, fc: 700 * p, click: 0.0009, highLo: 1350 * p, nHigh: 0, bright: 0.3, body: 0.09, thumpGain: 0.015, q: 1.3, lp: 1.5, decay: 0.0042 });
+  }
+  // Piece striking another piece: brighter, higher contact, then it lands on the board
+  function clack(b, sr, t, g) {
+    woodHit(b, sr, t, g, { lo: 780, hi: 1650, n: 18, fc: 1200, click: 0.0012, bright: 1.1, highLo: 1400, decay: 0.006, body: 0.13, thump: 110, thumpGain: 0.04 });
+  }
 
   const N = (n) => 440 * Math.pow(2, (n - 69) / 12); // MIDI note -> Hz
 
   const RECIPES = {
-    move: { len: 0.25, lvl: 0.85, fn(b, sr) { knock(b, sr, 0, 1); } },
-    capture: { len: 0.3, lvl: 0.95, fn(b, sr) { clack(b, sr, 0, 1); knock(b, sr, 0.028, 0.85, 0.94); clack(b, sr, 0.06, 0.18); } },
-    castle: { len: 0.4, lvl: 0.85, fn(b, sr) { knock(b, sr, 0, 0.9); knock(b, sr, 0.13, 0.85, 1.07); } },
+    move: { len: 0.22, lvl: 0.9, fn(b, sr) { knock(b, sr, 0, 1); } },
+    capture: { len: 0.3, lvl: 0.95, fn(b, sr) { clack(b, sr, 0, 1); knock(b, sr, 0.032, 0.6, 1.05); } },
+    castle: { len: 0.4, lvl: 0.85, fn(b, sr) { knock(b, sr, 0, 0.95); knock(b, sr, 0.15, 0.8, 1.08); } },
     check: { len: 0.7, lvl: 0.8, fn(b, sr) { knock(b, sr, 0, 1); bell(b, sr, 0.05, N(88), 0.16, 0.18); bell(b, sr, 0.13, N(95), 0.13, 0.25); } },
     promote: { len: 0.8, lvl: 0.8, fn(b, sr) { knock(b, sr, 0, 0.9); [84, 88, 91, 96].forEach((n, i) => bell(b, sr, 0.06 + i * 0.06, N(n), 0.12, 0.25)); } },
     checkmate: {
