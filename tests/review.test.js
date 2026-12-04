@@ -35,6 +35,12 @@ const mated = R.toWhite({ cp: -30000, mate: 0 }, -1); // black to move, black is
 check('checkmated black => white winning', mated.win === 100 && mated.mate > 0, JSON.stringify(mated));
 r = classifyAt('r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4', 'h5f7');
 check('mating move is best with no loss', r.cls === 'best' && r.loss === 0, r.cls + ' ' + r.loss);
+// Throwing away material in an already-lost position is not "best"
+const lostBefore = R.toWhite({ cp: 1100, mate: null }, 1), lostAfter = R.toWhite({ cp: 1400, mate: null }, 1);
+check('losing more material when already lost counts', R.effectiveLoss(lostBefore, lostAfter, -1) >= 10, R.effectiveLoss(lostBefore, lostAfter, -1).toFixed(1));
+// Missing a mate in 1 is a miss
+r = classifyAt('6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1', 'g1f1');
+check('missing mate in 1 is a miss', r.cls === 'miss', r.cls);
 // Accuracy / rating helpers
 check('accuracy of 0 loss = 100', Math.round(R.moveAccuracy(0)) === 100);
 check('rating estimate monotonic', R.estimateRating(90) > R.estimateRating(60));

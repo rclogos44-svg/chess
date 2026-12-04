@@ -75,6 +75,29 @@
   }
 
   /*
+   * How much a move cost, on a 0-100 scale.
+   * Mostly the drop in win probability. But when one side is already completely winning,
+   * win probability barely moves (0% stays 0%), so throwing away more material would look
+   * free. So we also count the centipawn loss as if the position were equal, at reduced weight.
+   */
+  function effectiveLoss(before, after, mover) {
+    const w = (x) => (mover === 1 ? x.win : 100 - x.win);
+    const winLoss = Math.max(0, w(before) - w(after));
+    const matedBefore = before.mate !== null && before.mate * mover < 0;
+    const matedAfter = after.mate !== null && after.mate * mover < 0;
+    // had a forced mate and let it slip
+    if (before.mate !== null && before.mate * mover > 0 && !(after.mate !== null && after.mate * mover > 0)) return Math.max(winLoss, 6);
+    // walking into a forced mate that wasn't there before
+    if (!matedBefore && matedAfter) return Math.max(winLoss, 15);
+    // already getting mated: speeding it up by 2+ moves is an inaccuracy
+    if (matedBefore && matedAfter) return Math.abs(after.mate) < Math.abs(before.mate) - 1 ? Math.max(winLoss, 6) : winLoss;
+    if (before.mate !== null || after.mate !== null) return winLoss;
+    const cpLoss = Math.max(0, (before.cp - after.cp) * mover);
+    const neutral = 50 - winPct(-Math.min(cpLoss, 2000), null);
+    return Math.max(winLoss, neutral * 0.6);
+  }
+
+  /*
    * Classify one move.
    * ctx: { before, after }  white-POV evals {cp, mate, win} of the positions
    *      secondWin           mover's win% if the 2nd-best move were played (or null)
@@ -87,7 +110,7 @@
     if (ctx.legalCount === 1) return 'forced';
     const w = (x) => (ctx.mover === 1 ? x.win : 100 - x.win);
     const pBefore = w(ctx.before), pAfter = w(ctx.after);
-    const loss = Math.max(0, pBefore - pAfter);
+    const loss = effectiveLoss(ctx.before, ctx.after, ctx.mover);
     const isBest = ctx.played === ctx.best;
     const keptMate = ctx.mover === 1 ? ctx.after.mate > 0 : ctx.after.mate < 0;
 
@@ -96,6 +119,9 @@
     const notTrivial = pBefore < 97 || (hasSecond && ctx.secondWin < 97);
     if ((isBest || loss < 2) && ctx.sacrifice >= 2 && pAfter >= 50 && notTrivial) return 'brilliant';
     if (isBest && hasSecond && pBefore - ctx.secondWin >= 20 && !ctx.isRecapture && !ctx.isFreeCapture && pBefore < 97 && pBefore > 15) return 'great';
+    // missing a short forced checkmate
+    const hadMate = ctx.before.mate !== null && ctx.before.mate * ctx.mover > 0 && Math.abs(ctx.before.mate) <= 3;
+    if (hadMate && !keptMate && !isBest) return 'miss';
     if (isBest || loss < 1 || (keptMate && pBefore === 100 && loss < 1)) return 'best';
     if (loss >= 10 && (ctx.prevClass === 'mistake' || ctx.prevClass === 'blunder' || ctx.prevClass === 'miss') && pBefore >= 60) return 'miss';
     if (loss < 2) return 'excellent';
@@ -176,12 +202,11 @@
       before, after, secondWin, mover, played: uci, best: aBefore.best, legalCount: legal.length,
       isBook, prevClass: prev && prev.cls, sacrifice: sac, isRecapture, isFreeCapture,
     });
-    const pB = mover === 1 ? before.win : 100 - before.win, pA = mover === 1 ? after.win : 100 - after.win;
-    const loss = Math.max(0, pB - pA);
+    const loss = effectiveLoss(before, after, mover);
     return { cls, loss, acc: cls === 'book' || cls === 'forced' ? 100 : moveAccuracy(loss), before, after, best: aBefore.best, bestSan, san, mover, captured: !!(mFlags(m) & F_CAPTURE) };
   }
 
-  const api = { classifyPly, CLASSES, ORDER, winPct, toWhite, see, sacrificeAmount, classify, moveAccuracy, gameAccuracy, estimateRating, fmtEval, VALUE };
+  const api = { classifyPly, effectiveLoss, CLASSES, ORDER, winPct, toWhite, see, sacrificeAmount, classify, moveAccuracy, gameAccuracy, estimateRating, fmtEval, VALUE };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else global.ChessReview = api;
 })(typeof self !== 'undefined' ? self : this);
