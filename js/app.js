@@ -17,13 +17,13 @@
     del(k) { try { localStorage.removeItem('chessbots.' + k); } catch (e) { /* ignore */ } },
   };
   const settings = Object.assign(
-    { theme: 'green', legal: true, coords: true, anim: true, sound: true, volume: 90, autoQueen: false, chat: true, color: 'r', tc: 'none', botId: 'nora', feedback: false, evalBar: false, soundStyle: 'wood' },
+    { theme: 'green', legal: true, coords: true, anim: true, sound: true, volume: 90, autoQueen: false, chat: true, color: 'r', tc: 'none', botId: 'nora', feedback: false, evalBar: false },
     store.get('settings', {})
   );
   const saveSettings = () => store.set('settings', settings);
   Sound.setEnabled(settings.sound);
   Sound.setVolume(settings.volume / 100);
-  Sound.setStyle(settings.soundStyle);
+  Sound.setStyle('soft'); // Bubbles sound pack
 
   // ---------------------------------------------------------------- engine (worker with fallback)
   let worker = null, reqSeq = 0;
@@ -385,7 +385,7 @@
       botSay(outcome === 'win' ? 'lose' : outcome === 'lose' ? 'win' : 'draw', 5000);
     }
     const game = G;
-    setTimeout(() => { if (G === game) showGameOver(outcome); }, st.reason === 'checkmate' ? 1300 : 700);
+    setTimeout(() => { if (G === game) showGameOver(outcome); }, st.reason === 'checkmate' ? 900 : 700);
   }
 
   // ---------------------------------------------------------------- hint
@@ -943,7 +943,7 @@
 
   // ---------------------------------------------------------------- analysis, feedback & review
   const LIVE_MS = 450, REVIEW_MS = 700;
-  const FEEDBACK_SOUND = { brilliant: 1, great: 1, blunder: 1, miss: 1, mistake: 1 };
+  const FEEDBACK_SOUND = { brilliant: 1, great: 1, blunder: 1 }; // only these make a sound
   const showFeedback = () => !!(G && (G.reviewing ? G.reviewing.done || G.cls.length : settings.feedback));
   function hexA(hex, a) {
     const n = parseInt(hex.slice(1), 16);
@@ -1245,26 +1245,11 @@
   }
 
   // ----- sound test (settings)
-  const STYLE_NAMES = { classic: '🔔 Classic', wood: '🪵 Wooden', piano: '🎹 Piano', arcade: '👾 Arcade', soft: '🫧 Bubbles' };
-  function renderStyleChips() {
-    $('styleChips').innerHTML = Sound.styles.map((st) => `<button data-style="${st}" class="${settings.soundStyle === st ? 'active' : ''}">${STYLE_NAMES[st]}</button>`).join('');
-    $('styleChips').querySelectorAll('button').forEach((b) => {
-      b.onclick = () => {
-        settings.soundStyle = b.dataset.style; saveSettings();
-        Sound.setStyle(settings.soundStyle);
-        renderStyleChips();
-        Sound.unlock();
-        Sound.play('great', true); // quick preview of the new style
-      };
-    });
-  }
-
   function renderSoundTest() {
-    renderStyleChips();
     const groups = [
       ['Moves', [['move', 'Move'], ['capture', 'Capture'], ['castle', 'Castle'], ['check', 'Check'], ['promote', 'Promote'], ['checkmate', 'Checkmate']]],
       ['Game', [['start', 'Game start'], ['win', 'Win'], ['lose', 'Loss'], ['draw', 'Draw'], ['lowtime', 'Low time'], ['illegal', 'Illegal']]],
-      ['Move feedback', [['brilliant'], ['great'], ['best'], ['inaccuracy'], ['mistake'], ['miss'], ['blunder']]],
+      ['Move feedback', [['brilliant'], ['great'], ['blunder']]],
     ];
     $('soundTest').innerHTML = groups.map(([g, items]) => `<div class="st-group"><small>${g}</small><div class="st-grid">${items.map(([k, label]) => {
       const fb = R.CLASSES[k];

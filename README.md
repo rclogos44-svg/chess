@@ -43,9 +43,9 @@ After a game, or at any time during one, press **⭐ Game Review**. The engine a
 - An **evaluation bar**, an **evaluation graph** (click it to jump to a move), and the name of the **opening** you played
 - Step through the game with coach comments. When you missed something, a green arrow shows the best move
 
-**Move feedback while you play:** turn on **✨ Feedback** (in the game or in Settings) to see these labels during the game. Brilliant and Great moves play their own special sounds.
+**Move feedback while you play:** turn on **✨ Feedback** (in the game or in Settings) to see these labels during the game. Brilliant, Great and Blunder moves play their own sounds. The other labels are silent.
 
-**Sound test:** Settings → *Sound test* lets you hear every sound (Brilliant, Great, Checkmate…) without playing a game.
+**Sound test:** Settings → *Sound test* lets you hear every sound (Brilliant, Great, Blunder, Checkmate…) without playing a game.
 
 ## Features
 - All chess rules: castling, en passant, promotion (with a piece picker), check, checkmate, stalemate, threefold repetition, the 50-move rule, and insufficient material
@@ -58,7 +58,7 @@ After a game, or at any time during one, press **⭐ Game Review**. The engine a
 - Unfinished games are saved automatically, so you can continue later
 - Download or copy the game as PGN
 - 6 board themes and works on phones
-- Synthesized sound effects: wooden piece sounds plus jingles for checkmate, Brilliant and Great moves, in 5 sound packs (Wooden percussion, Piano, Arcade, Bubbles, Classic bells) with volume control
+- Synthesized sound effects: wooden piece sounds plus jingles for checkmate, Brilliant and Great moves. Jingles use a soft "bubbles" sound pack (water drops and pops). Volume control
 
 ## How the AI works
 `js/engine.js` handles the rules: a 0x88 board, legal move generation and SAN/FEN. It is checked with standard perft positions.

@@ -254,11 +254,11 @@
     draw: [0.7, (b, sr) => { drop(b, sr, 0, 600, 1); drop(b, sr, 0.18, 600, 0.8); }],
     check: [0.5, (b, sr) => { knock(b, sr, 0, 1); drop(b, sr, 0.05, 1100, 0.7); }],
     promote: [0.7, (b, sr) => { knock(b, sr, 0, 0.9); [500, 700, 950, 1250].forEach((f, i) => drop(b, sr, 0.05 + i * 0.05, f, 0.8)); }],
-    checkmate: [2.4, (b, sr) => { knock(b, sr, 0, 1.2, 0.85); boom(b, sr, 0.01, 110, 40, 0.8, 0.4); swell(b, sr, 0.02, 0.9, 0.25, 1800);
-      for (let i = 0; i < 16; i++) drop(b, sr, 0.25 + i * 0.06 + Math.random() * 0.03, 400 + Math.random() * 1100, 0.9 - i * 0.04); }],
-    brilliant: [1.8, (b, sr) => { swell(b, sr, 0, 1.1, 0.07, 3500);
-      for (let i = 0; i < 14; i++) drop(b, sr, i * 0.055, [523, 587, 659, 784, 880, 1047, 1175, 1319][i % 8] * (i > 7 ? 1.5 : 1), 1 - i * 0.04);
-      pop(b, sr, 0.85, 0.8); }],
+    checkmate: [1.1, (b, sr) => { knock(b, sr, 0, 1.2, 0.85); boom(b, sr, 0.01, 110, 40, 0.8, 0.22); swell(b, sr, 0.02, 0.45, 0.22, 1800);
+      [440, 587, 740, 880, 1175, 1480].forEach((f, i) => drop(b, sr, 0.12 + i * 0.05, f, 0.95 - i * 0.07)); }],
+    brilliant: [0.85, (b, sr) => { swell(b, sr, 0, 0.5, 0.06, 3500);
+      [523, 659, 784, 1047, 1319, 1568].forEach((f, i) => drop(b, sr, i * 0.045, f, 1 - i * 0.06));
+      pop(b, sr, 0.3, 0.7); }],
     great: [0.7, (b, sr) => [600, 800, 1100].forEach((f, i) => drop(b, sr, i * 0.08, f, 1))],
     best: [0.3, (b, sr) => drop(b, sr, 0, 900, 0.9)],
     book: [0.25, (b, sr) => drop(b, sr, 0, 650, 0.6)],
@@ -336,7 +336,7 @@
 
   const KITS = { arcade: ARCADE, soft: BUBBLES, wood: WOODEN, piano: PIANO };
   const STYLES = ['classic', 'wood', 'piano', 'arcade', 'soft'];
-  let style = 'wood';
+  let style = 'soft';
   const PIECE_SOUNDS = { move: 1, capture: 1, castle: 1, illegal: 1 };
   const LOUD = { checkmate: 0.9, brilliant: 0.9, lowtime: 0.4, book: 0.4, best: 0.55 };
 
