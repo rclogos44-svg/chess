@@ -1245,7 +1245,7 @@
   }
 
   // ----- sound test (settings)
-  const STYLE_NAMES = { classic: '🔔 Classic', wood: '🪵 Wooden', piano: '🎹 Piano', arcade: '👾 Arcade', soft: '🫧 Soft' };
+  const STYLE_NAMES = { classic: '🔔 Classic', wood: '🪵 Wooden', piano: '🎹 Piano', arcade: '👾 Arcade', soft: '🫧 Bubbles' };
   function renderStyleChips() {
     $('styleChips').innerHTML = Sound.styles.map((st) => `<button data-style="${st}" class="${settings.soundStyle === st ? 'active' : ''}">${STYLE_NAMES[st]}</button>`).join('');
     $('styleChips').querySelectorAll('button').forEach((b) => {

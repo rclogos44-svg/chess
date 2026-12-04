@@ -58,7 +58,7 @@ After a game, or at any time during one, press **⭐ Game Review**. The engine a
 - Unfinished games are saved automatically, so you can continue later
 - Download or copy the game as PGN
 - 6 board themes and works on phones
-- Synthesized sound effects: wooden piece sounds plus jingles for checkmate, Brilliant and Great moves, in 5 styles (Classic, Wooden, Piano, Arcade, Soft) with volume control
+- Synthesized sound effects: wooden piece sounds plus jingles for checkmate, Brilliant and Great moves, in 5 sound packs (Wooden percussion, Piano, Arcade, Bubbles, Classic bells) with volume control
 
 ## How the AI works
 `js/engine.js` handles the rules: a 0x88 board, legal move generation and SAN/FEN. It is checked with standard perft positions.

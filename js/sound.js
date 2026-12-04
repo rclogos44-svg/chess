@@ -198,102 +198,163 @@
   };
 
   // ===================================================================
-  // Sound styles for the jingles (piece sounds always stay wooden).
-  // Each style is an instrument; every jingle is a short phrase of notes.
+  // Sound styles: each style is its own sound pack for the jingles.
+  // Piece sounds (move/capture/castle) always stay wooden.
   // ===================================================================
-  const INSTRUMENTS = {
-    // warm wooden marimba bar: fundamental + its characteristic ~4x and ~9x partials, soft mallet
-    wood(b, sr, t, m, dur, g) {
-      const f = N(m), dec = Math.max(0.12, dur * 0.55);
-      contact(b, sr, t, Math.min(f * 2.5, 4000), 1, 0.0015, 0.35 * g);
-      modes(b, sr, t, [[f, 1, dec], [f * 3.93, 0.3, dec * 0.22], [f * 9.2, 0.07, dec * 0.08]], 0.5 * g);
-    },
-    // piano: slightly inharmonic partials, two detuned strings, hammer knock
-    piano(b, sr, t, m, dur, g) {
-      const f = N(m), d = Math.max(0.35, dur * 1.4), list = [];
-      for (let n = 1; n <= 8; n++) {
-        const fn = f * n * Math.sqrt(1 + 0.0004 * n * n);
-        if (fn > 12000) break;
-        const a = (n === 1 ? 1 : 0.55 / Math.pow(n, 1.1));
-        list.push([fn, a, d / (1 + 0.35 * (n - 1))]);
-        if (n <= 3) list.push([fn * 1.0016, a * 0.45, d / (1 + 0.35 * (n - 1))]);
-      }
-      contact(b, sr, t, Math.min(f * 3, 5000), 0.9, 0.0012, 0.25 * g);
-      modes(b, sr, t, list, 0.38 * g);
-    },
-    // 8-bit style square wave with a little pitch blip at the start
-    arcade(b, sr, t, m, dur, g) {
-      const f0 = N(m), i0 = Math.floor(t * sr), n = Math.min(b.length - i0, Math.floor((dur + 0.05) * sr));
-      let ph = 0;
-      for (let i = 0; i < n; i++) {
-        const tt = i / sr;
-        const f = f0 * (1 + 0.06 * Math.exp(-tt / 0.012));
-        ph += f / sr;
-        const sq = (ph % 1) < 0.5 ? 1 : -1;
-        const env = Math.min(1, tt / 0.002) * (tt < dur ? 1 - 0.35 * (tt / dur) : Math.max(0, 0.65 * (1 - (tt - dur) / 0.05)));
-        b[i0 + i] += 0.16 * g * sq * env;
-      }
-    },
-    // gentle sine "pops" with a soft attack
-    soft(b, sr, t, m, dur, g) {
-      const f = N(m - 12), i0 = Math.floor(t * sr), n = Math.min(b.length - i0, Math.floor((dur * 1.2 + 0.1) * sr));
-      let ph = 0;
-      for (let i = 0; i < n; i++) {
-        const tt = i / sr;
-        ph += 2 * Math.PI * f * (1 + 0.02 * Math.exp(-tt / 0.02)) / sr;
-        const env = Math.min(1, tt / 0.006) * Math.exp(-tt / Math.max(0.08, dur * 0.6));
-        b[i0 + i] += 0.5 * g * (Math.sin(ph) + 0.15 * Math.sin(2 * ph)) * env;
-      }
-    },
-  };
-  // extra shimmer for brilliant / checkmate, per style
-  const SPARKLE = {
-    wood(b, sr, t) { for (let i = 0; i < 10; i++) INSTRUMENTS.wood(b, sr, t + i * 0.045, 96 + [0, 4, 7, 12, 7, 4, 0, 4, 7, 12][i], 0.15, 0.35 * (1 - i / 12)); },
-    piano(b, sr, t) { for (let i = 0; i < 8; i++) INSTRUMENTS.piano(b, sr, t + i * 0.06, 96 + [0, 4, 7, 11, 12, 11, 7, 12][i], 0.2, 0.25 * (1 - i / 10)); },
-    arcade(b, sr, t) { for (let i = 0; i < 12; i++) INSTRUMENTS.arcade(b, sr, t + i * 0.035, 84 + [0, 4, 7, 12, 16, 19, 24, 19, 16, 12, 16, 24][i], 0.03, 0.5 * (1 - i / 14)); },
-    soft(b, sr, t) { for (let i = 0; i < 6; i++) INSTRUMENTS.soft(b, sr, t + i * 0.08, 100 + [0, 4, 7, 12, 7, 12][i], 0.15, 0.3 * (1 - i / 8)); },
-  };
-  // [start time (s), MIDI note, duration (s), gain]
-  const PHRASES = {
-    start: { len: 1.0, notes: [[0, 67, 0.25, 0.9], [0.14, 72, 0.5, 1]] },
-    win: { len: 1.8, notes: [[0, 72, 0.3, 0.9], [0.11, 76, 0.3, 0.9], [0.22, 79, 0.3, 0.9], [0.33, 84, 0.9, 1], [0.33, 76, 0.9, 0.5]] },
-    lose: { len: 1.6, notes: [[0, 67, 0.35, 0.9], [0.22, 63, 0.35, 0.9], [0.44, 60, 0.9, 1], [0.44, 55, 0.9, 0.5]] },
-    draw: { len: 1.2, notes: [[0, 72, 0.3, 0.9], [0.2, 72, 0.3, 0.7], [0.4, 67, 0.6, 0.9]] },
-    checkmate: { len: 2.6, knock: 1.2, boom: true, sparkle: 0.85, notes: [[0.15, 60, 1.2, 0.7], [0.15, 64, 1.2, 0.6], [0.15, 67, 1.2, 0.6], [0.45, 72, 0.3, 0.8], [0.58, 76, 0.3, 0.8], [0.71, 79, 1.2, 0.9], [0.71, 84, 1.2, 0.6]] },
-    check: { len: 0.6, knock: 1, notes: [[0.04, 84, 0.18, 0.45], [0.12, 91, 0.25, 0.4]] },
-    promote: { len: 0.8, knock: 0.9, notes: [[0.05, 79, 0.12, 0.5], [0.11, 84, 0.12, 0.5], [0.17, 88, 0.12, 0.5], [0.23, 91, 0.4, 0.6]] },
-    brilliant: { len: 2.2, sparkle: 0.45, notes: [[0, 76, 0.3, 0.8], [0.06, 80, 0.3, 0.8], [0.12, 83, 0.3, 0.8], [0.18, 87, 0.3, 0.8], [0.26, 88, 1.0, 1], [0.26, 83, 1.0, 0.5], [0.26, 76, 1.0, 0.4]] },
-    great: { len: 1.2, notes: [[0, 81, 0.3, 0.9], [0.13, 88, 0.7, 1], [0.13, 84, 0.7, 0.4]] },
-    best: { len: 0.6, notes: [[0, 84, 0.18, 0.7], [0.08, 91, 0.35, 0.6]] },
-    book: { len: 0.4, notes: [[0, 79, 0.18, 0.5]] },
-    inaccuracy: { len: 0.6, notes: [[0, 74, 0.18, 0.7], [0.11, 72, 0.3, 0.7]] },
-    mistake: { len: 0.8, notes: [[0, 71, 0.2, 0.8], [0.14, 67, 0.45, 0.8]] },
-    miss: { len: 0.8, notes: [[0, 69, 0.12, 0.8], [0.1, 69, 0.12, 0.8], [0.22, 64, 0.45, 0.8]] },
-    blunder: { len: 1.3, boom: 0.5, notes: [[0, 62, 0.3, 0.9], [0.26, 56, 0.8, 1], [0.26, 50, 0.8, 0.5]] },
-    lowtime: { len: 0.15, notes: [[0, 93, 0.05, 0.5]] },
-  };
-  const STYLES = ['classic', 'wood', 'piano', 'arcade', 'soft'];
-  let style = 'classic';
-  const PIECE_SOUNDS = { move: 1, capture: 1, castle: 1, illegal: 1 };
 
-  function renderPhrase(kind, st, sr) {
-    const ph = PHRASES[kind];
-    const data = new Float32Array(Math.floor(ph.len * sr));
-    if (ph.knock) knock(data, sr, 0, ph.knock, kind === 'checkmate' ? 0.85 : 1);
-    if (ph.boom) boom(data, sr, kind === 'blunder' ? 0.26 : 0.01, kind === 'blunder' ? 110 : 120, kind === 'blunder' ? 55 : 48, kind === 'blunder' ? 0.35 : 0.8, kind === 'blunder' ? 0.25 : 0.45);
-    for (const [t, m, dur, g] of ph.notes) INSTRUMENTS[st](data, sr, t, m, dur, g);
-    if (ph.sparkle) SPARKLE[st](data, sr, ph.sparkle);
-    return { data, lvl: kind === 'checkmate' || kind === 'brilliant' ? 0.9 : kind === 'lowtime' || kind === 'book' ? 0.4 : 0.65 };
+  // generic oscillator: fFn(t) -> Hz, envFn(t) -> 0..1, wave: sine | square | tri
+  function osc(b, sr, t0, dur, g, fFn, envFn, wave) {
+    const i0 = Math.floor(t0 * sr), n = Math.min(b.length - i0, Math.floor(dur * sr));
+    let ph = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      ph += fFn(t) / sr;
+      const p = ph % 1;
+      const v = wave === 'square' ? (p < 0.5 ? 1 : -1) : wave === 'tri' ? 4 * Math.abs(p - 0.5) - 1 : Math.sin(2 * Math.PI * p);
+      b[i0 + i] += g * v * envFn(t);
+    }
+  }
+  const envAD = (att, dec, dur) => (t) => Math.min(1, t / att) * Math.exp(-t / dec) * (dur && t > dur ? Math.max(0, 1 - (t - dur) / 0.02) : 1);
+  const hz = (m) => N(m);
+
+  // ---------- Arcade (8-bit) ----------
+  const blip = (b, sr, t, m, dur, g, wave) => osc(b, sr, t, dur + 0.02, 0.22 * g, () => hz(m), envAD(0.002, 1, dur), wave || 'square');
+  const sweep = (b, sr, t, f0, f1, dur, g, wave) => osc(b, sr, t, dur, 0.22 * g, (x) => f0 * Math.pow(f1 / f0, x / dur), envAD(0.002, dur * 0.8, dur), wave || 'square');
+  function crunch(b, sr, t, dur, g) { noise(b, sr, t, dur / 3, 0.9 * g, 2500, 60); }
+  const ARCADE = {
+    start: [0.6, (b, sr) => [72, 76, 79, 84].forEach((m, i) => blip(b, sr, i * 0.07, m, i === 3 ? 0.25 : 0.06, 1))],
+    win: [1.3, (b, sr) => { [67, 72, 76, 79, 84, 88].forEach((m, i) => blip(b, sr, i * 0.08, m, 0.07, 1)); blip(b, sr, 0.5, 84, 0.5, 1); blip(b, sr, 0.5, 88, 0.5, 0.7); blip(b, sr, 0.5, 60, 0.5, 0.8, 'tri'); }],
+    lose: [1.3, (b, sr) => osc(b, sr, 0, 1.2, 0.22, (x) => 600 * Math.pow(0.22, x / 1.2) * (1 + 0.04 * Math.sin(2 * Math.PI * 9 * x)), envAD(0.002, 0.9, 1.1), 'square')],
+    draw: [0.6, (b, sr) => { blip(b, sr, 0, 76, 0.08, 1); blip(b, sr, 0.14, 76, 0.08, 1); blip(b, sr, 0.28, 64, 0.2, 0.9, 'tri'); }],
+    check: [0.5, (b, sr) => { knock(b, sr, 0, 1); blip(b, sr, 0.04, 91, 0.05, 0.6); blip(b, sr, 0.11, 91, 0.05, 0.6); }],
+    promote: [0.7, (b, sr) => { knock(b, sr, 0, 0.9); for (let i = 0; i < 10; i++) blip(b, sr, 0.04 + i * 0.03, 60 + i * 3, 0.03, 0.7); }],
+    checkmate: [2.2, (b, sr) => { knock(b, sr, 0, 1.2, 0.85); crunch(b, sr, 0.02, 0.5, 1); boom(b, sr, 0.02, 140, 45, 0.8, 0.3);
+      [72, 72, 72, 72, 68, 70, 72].forEach((m, i) => blip(b, sr, 0.35 + [0, 0.1, 0.2, 0.3, 0.45, 0.6, 0.75][i], m, i === 6 ? 0.8 : 0.08, 1));
+      blip(b, sr, 1.1, 48, 0.8, 0.8, 'tri'); }],
+    brilliant: [1.4, (b, sr) => { blip(b, sr, 0, 83, 0.07, 1); blip(b, sr, 0.07, 88, 0.25, 1); // coin
+      [88, 91, 100, 96, 98, 103].forEach((m, i) => blip(b, sr, 0.4 + i * 0.09, m, 0.08, 0.9)); }], // 1-up
+    great: [0.6, (b, sr) => { blip(b, sr, 0, 83, 0.07, 1); blip(b, sr, 0.07, 88, 0.35, 1); }],
+    best: [0.3, (b, sr) => blip(b, sr, 0, 88, 0.07, 0.8)],
+    book: [0.25, (b, sr) => blip(b, sr, 0, 79, 0.05, 0.6, 'tri')],
+    inaccuracy: [0.35, (b, sr) => sweep(b, sr, 0, 330, 220, 0.18, 0.9)],
+    mistake: [0.5, (b, sr) => { blip(b, sr, 0, 64, 0.1, 1); blip(b, sr, 0.14, 58, 0.2, 1); }],
+    miss: [0.6, (b, sr) => { noise(b, sr, 0, 0.05, 0.3, 4000, 800); sweep(b, sr, 0.05, 500, 180, 0.3, 0.8, 'tri'); }],
+    blunder: [1.1, (b, sr) => { sweep(b, sr, 0, 1200, 70, 0.7, 1); crunch(b, sr, 0.55, 0.45, 0.8); }],
+    lowtime: [0.12, (b, sr) => blip(b, sr, 0, 93, 0.04, 0.7)],
+  };
+
+  // ---------- Bubbles (water drops & pops) ----------
+  const drop = (b, sr, t, f, g) => osc(b, sr, t, 0.12, 0.6 * g, (x) => f * (1 + 1.2 * Math.min(1, x / 0.03)), envAD(0.001, 0.035), 'sine');
+  const bloop = (b, sr, t, f, g, dur) => osc(b, sr, t, (dur || 0.25) + 0.05, 0.7 * g, (x) => f * Math.pow(0.45, x / (dur || 0.25)), envAD(0.004, (dur || 0.25) * 0.6), 'sine');
+  const pop = (b, sr, t, g) => { noise(b, sr, t, 0.003, 0.8 * g, 3000, 400); drop(b, sr, t, 900, 0.5 * g); };
+  const BUBBLES = {
+    start: [0.6, (b, sr) => { drop(b, sr, 0, 520, 1); drop(b, sr, 0.12, 780, 1); }],
+    win: [1.3, (b, sr) => { [440, 560, 660, 880, 1100].forEach((f, i) => drop(b, sr, i * 0.09, f, 1)); swell(b, sr, 0.1, 0.9, 0.05, 1500); }],
+    lose: [1.2, (b, sr) => { bloop(b, sr, 0, 500, 0.9); bloop(b, sr, 0.3, 380, 0.9, 0.5); }],
+    draw: [0.7, (b, sr) => { drop(b, sr, 0, 600, 1); drop(b, sr, 0.18, 600, 0.8); }],
+    check: [0.5, (b, sr) => { knock(b, sr, 0, 1); drop(b, sr, 0.05, 1100, 0.7); }],
+    promote: [0.7, (b, sr) => { knock(b, sr, 0, 0.9); [500, 700, 950, 1250].forEach((f, i) => drop(b, sr, 0.05 + i * 0.05, f, 0.8)); }],
+    checkmate: [2.4, (b, sr) => { knock(b, sr, 0, 1.2, 0.85); boom(b, sr, 0.01, 110, 40, 0.8, 0.4); swell(b, sr, 0.02, 0.9, 0.25, 1800);
+      for (let i = 0; i < 16; i++) drop(b, sr, 0.25 + i * 0.06 + Math.random() * 0.03, 400 + Math.random() * 1100, 0.9 - i * 0.04); }],
+    brilliant: [1.8, (b, sr) => { swell(b, sr, 0, 1.1, 0.07, 3500);
+      for (let i = 0; i < 14; i++) drop(b, sr, i * 0.055, [523, 587, 659, 784, 880, 1047, 1175, 1319][i % 8] * (i > 7 ? 1.5 : 1), 1 - i * 0.04);
+      pop(b, sr, 0.85, 0.8); }],
+    great: [0.7, (b, sr) => [600, 800, 1100].forEach((f, i) => drop(b, sr, i * 0.08, f, 1))],
+    best: [0.3, (b, sr) => drop(b, sr, 0, 900, 0.9)],
+    book: [0.25, (b, sr) => drop(b, sr, 0, 650, 0.6)],
+    inaccuracy: [0.4, (b, sr) => bloop(b, sr, 0, 700, 0.6, 0.15)],
+    mistake: [0.6, (b, sr) => { bloop(b, sr, 0, 600, 0.8, 0.18); bloop(b, sr, 0.18, 450, 0.8, 0.25); }],
+    miss: [0.6, (b, sr) => { pop(b, sr, 0, 0.8); bloop(b, sr, 0.08, 520, 0.7, 0.3); }],
+    blunder: [1.2, (b, sr) => { bloop(b, sr, 0, 380, 1, 0.8); boom(b, sr, 0.05, 90, 35, 0.6, 0.35); }],
+    lowtime: [0.12, (b, sr) => drop(b, sr, 0, 1300, 0.6)],
+  };
+
+  // ---------- Wooden percussion ----------
+  const woodblock = (b, sr, t, f, g) => { contact(b, sr, t, f * 1.2, 1.2, 0.001, 1.2 * g); modes(b, sr, t, [[f, 1, 0.035], [f * 2.71, 0.35, 0.015]], 0.5 * g); };
+  const logdrum = (b, sr, t, m, g, dec) => { const f = hz(m); osc(b, sr, t, (dec || 0.3) * 3, 0.55 * g, (x) => f * (1 + 0.25 * Math.exp(-x / 0.015)), envAD(0.002, dec || 0.3), 'sine'); modes(b, sr, t, [[f * 2.32, 0.25, 0.06], [f * 3.9, 0.1, 0.03]], 0.4 * g); contact(b, sr, t, f * 3, 1, 0.001, 0.4 * g); };
+  const shaker = (b, sr, t, dur, g) => { const i0 = Math.floor(t * sr), n = Math.floor(dur * sr); const tmp = new Float32Array(n); noise(tmp, sr, 0, dur, 1, 9000, 4500); for (let i = 0; i < n && i0 + i < b.length; i++) b[i0 + i] += 0.5 * g * tmp[i] * Math.sin(Math.PI * i / n); };
+  const PENTA = [60, 62, 64, 67, 69, 72, 74, 76, 79, 81, 84];
+  const WOODEN = {
+    start: [0.5, (b, sr) => { woodblock(b, sr, 0, 1800, 1); woodblock(b, sr, 0.12, 2400, 1); }],
+    win: [1.4, (b, sr) => { [60, 64, 67, 72].forEach((m, i) => logdrum(b, sr, i * 0.11, m, 1, 0.25)); logdrum(b, sr, 0.45, 76, 1, 0.6); shaker(b, sr, 0.3, 0.5, 0.6); }],
+    lose: [1.3, (b, sr) => { logdrum(b, sr, 0, 64, 1, 0.3); logdrum(b, sr, 0.22, 60, 1, 0.3); logdrum(b, sr, 0.44, 55, 1, 0.7); }],
+    draw: [0.8, (b, sr) => { logdrum(b, sr, 0, 67, 1, 0.25); logdrum(b, sr, 0.2, 67, 0.9, 0.4); }],
+    check: [0.45, (b, sr) => { knock(b, sr, 0, 1); woodblock(b, sr, 0.06, 2600, 0.6); }],
+    promote: [0.7, (b, sr) => { knock(b, sr, 0, 0.9); [67, 72, 76, 79].forEach((m, i) => logdrum(b, sr, 0.06 + i * 0.06, m + 12, 0.6, 0.15)); }],
+    checkmate: [2.4, (b, sr) => { knock(b, sr, 0, 1.2, 0.85);
+      for (let i = 0; i < 14; i++) woodblock(b, sr, 0.1 + i * 0.035 * (1 - i / 30), 900 + i * 40, 0.25 + i * 0.05); // drum roll
+      logdrum(b, sr, 0.62, 43, 1.4, 0.9); boom(b, sr, 0.62, 120, 40, 0.9, 0.5); logdrum(b, sr, 0.62, 55, 0.8, 0.8); shaker(b, sr, 0.62, 0.8, 0.8); }],
+    brilliant: [1.6, (b, sr) => { PENTA.forEach((m, i) => woodblock(b, sr, i * 0.04, hz(m + 12), 0.5 + i * 0.04));
+      logdrum(b, sr, 0.46, 72, 1.1, 0.6); logdrum(b, sr, 0.46, 79, 0.8, 0.6); shaker(b, sr, 0.4, 0.7, 0.9); }],
+    great: [0.8, (b, sr) => { logdrum(b, sr, 0, 67, 1, 0.2); logdrum(b, sr, 0.12, 74, 1, 0.45); woodblock(b, sr, 0.12, 2200, 0.5); }],
+    best: [0.3, (b, sr) => woodblock(b, sr, 0, 2100, 1)],
+    book: [0.25, (b, sr) => woodblock(b, sr, 0, 1400, 0.7)],
+    inaccuracy: [0.4, (b, sr) => logdrum(b, sr, 0, 62, 0.8, 0.18)],
+    mistake: [0.6, (b, sr) => { logdrum(b, sr, 0, 62, 0.9, 0.18); logdrum(b, sr, 0.15, 57, 0.9, 0.3); }],
+    miss: [0.6, (b, sr) => { woodblock(b, sr, 0, 1500, 0.7); woodblock(b, sr, 0.09, 1500, 0.5); logdrum(b, sr, 0.2, 55, 0.8, 0.25); }],
+    blunder: [1.2, (b, sr) => { logdrum(b, sr, 0, 50, 1.2, 0.4); logdrum(b, sr, 0.3, 43, 1.3, 0.7); boom(b, sr, 0.3, 90, 35, 0.6, 0.4); }],
+    lowtime: [0.12, (b, sr) => woodblock(b, sr, 0, 2600, 0.8)],
+  };
+
+  // ---------- Piano ----------
+  function piano(b, sr, t, m, dur, g) {
+    const f = hz(m), d = Math.max(0.35, dur * 1.4), list = [];
+    for (let n = 1; n <= 8; n++) {
+      const fn = f * n * Math.sqrt(1 + 0.0004 * n * n);
+      if (fn > 12000) break;
+      const a = (n === 1 ? 1 : 0.55 / Math.pow(n, 1.1));
+      list.push([fn, a, d / (1 + 0.35 * (n - 1))]);
+      if (n <= 3) list.push([fn * 1.0016, a * 0.45, d / (1 + 0.35 * (n - 1))]);
+    }
+    contact(b, sr, t, Math.min(f * 3, 5000), 0.9, 0.0012, 0.25 * g);
+    modes(b, sr, t, list, 0.38 * g);
+  }
+  const chord = (b, sr, t, notes, dur, g, roll) => notes.forEach((m, i) => piano(b, sr, t + i * (roll || 0), m, dur, g));
+  const WHITE = [0, 2, 4, 5, 7, 9, 11];
+  const PIANO = {
+    start: [1.0, (b, sr) => { chord(b, sr, 0, [48, 55], 0.8, 0.8); piano(b, sr, 0.15, 72, 0.6, 0.8); }],
+    win: [1.8, (b, sr) => { [60, 64, 67, 72, 76].forEach((m, i) => piano(b, sr, i * 0.08, m, 0.4, 0.8)); chord(b, sr, 0.42, [48, 60, 64, 67, 72, 79], 1.2, 0.7, 0.012); }],
+    lose: [1.8, (b, sr) => { [69, 64, 60, 57].forEach((m, i) => piano(b, sr, i * 0.18, m, 0.5, 0.8)); chord(b, sr, 0.72, [45, 52, 57, 60], 1.0, 0.6); }],
+    draw: [1.3, (b, sr) => { chord(b, sr, 0, [53, 60, 65, 67], 0.6, 0.7); chord(b, sr, 0.45, [48, 60, 64, 67], 0.8, 0.7); }],
+    check: [0.6, (b, sr) => { knock(b, sr, 0, 1); piano(b, sr, 0.05, 86, 0.2, 0.6); }],
+    promote: [0.8, (b, sr) => { knock(b, sr, 0, 0.9); [72, 76, 79, 84].forEach((m, i) => piano(b, sr, 0.05 + i * 0.05, m, 0.25, 0.6)); }],
+    checkmate: [2.8, (b, sr) => { knock(b, sr, 0, 1.2, 0.85); boom(b, sr, 0.01, 100, 45, 0.5, 0.4);
+      chord(b, sr, 0.2, [43, 55, 59, 62, 65], 0.5, 0.7, 0.01); // G7
+      chord(b, sr, 0.75, [36, 48, 55, 60, 64, 67, 72, 76], 1.8, 0.75, 0.015); }], // C major, big
+    brilliant: [2.0, (b, sr) => { let i = 0; // glissando up the white keys
+      for (let oct = 72; oct < 96; oct += 12) for (const w of WHITE) { piano(b, sr, i * 0.022, oct + w, 0.15, 0.35 + i * 0.015); i++; }
+      chord(b, sr, i * 0.022 + 0.02, [60, 64, 67, 71, 74, 84, 96], 1.3, 0.7, 0.008); }], // Cmaj9
+    great: [1.1, (b, sr) => chord(b, sr, 0, [67, 71, 74, 79, 83], 0.7, 0.8, 0.045)],
+    best: [0.6, (b, sr) => { piano(b, sr, 0, 79, 0.3, 0.7); piano(b, sr, 0.07, 83, 0.4, 0.7); }],
+    book: [0.4, (b, sr) => piano(b, sr, 0, 74, 0.25, 0.5)],
+    inaccuracy: [0.6, (b, sr) => { piano(b, sr, 0, 71, 0.2, 0.7); piano(b, sr, 0.12, 69, 0.3, 0.6); }],
+    mistake: [0.9, (b, sr) => chord(b, sr, 0, [57, 60, 64], 0.6, 0.7, 0.03)], // A minor
+    miss: [0.8, (b, sr) => { piano(b, sr, 0, 72, 0.15, 0.7); piano(b, sr, 0.15, 71, 0.5, 0.7); }],
+    blunder: [1.4, (b, sr) => { chord(b, sr, 0, [36, 37, 42, 43], 1.0, 0.9); piano(b, sr, 0.35, 30, 0.8, 0.8); }], // low dissonant cluster
+    lowtime: [0.15, (b, sr) => piano(b, sr, 0, 93, 0.06, 0.6)],
+  };
+
+  const KITS = { arcade: ARCADE, soft: BUBBLES, wood: WOODEN, piano: PIANO };
+  const STYLES = ['classic', 'wood', 'piano', 'arcade', 'soft'];
+  let style = 'wood';
+  const PIECE_SOUNDS = { move: 1, capture: 1, castle: 1, illegal: 1 };
+  const LOUD = { checkmate: 0.9, brilliant: 0.9, lowtime: 0.4, book: 0.4, best: 0.55 };
+
+  function renderStyled(kind, st, sr) {
+    const [len, fn] = KITS[st][kind];
+    const data = new Float32Array(Math.floor(len * sr));
+    fn(data, sr);
+    return { data, lvl: LOUD[kind] || 0.7 };
   }
 
   function getBuffer(kind) {
     const a = ac(); if (!a) return null;
-    const useStyle = style !== 'classic' && !PIECE_SOUNDS[kind] && PHRASES[kind];
+    const useStyle = style !== 'classic' && !PIECE_SOUNDS[kind] && KITS[style] && KITS[style][kind];
     const key = (useStyle ? style : 'classic') + ':' + kind;
     if (cache.has(key)) return cache.get(key);
     const sr = a.sampleRate;
     let data, lvl;
-    if (useStyle) ({ data, lvl } = renderPhrase(kind, style, sr));
+    if (useStyle) ({ data, lvl } = renderStyled(kind, style, sr));
     else {
       const r = RECIPES[kind]; if (!r) return null;
       data = new Float32Array(Math.floor(r.len * sr));
