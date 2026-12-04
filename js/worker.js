@@ -1,5 +1,6 @@
 /* Web Worker: bot moves and position analysis, off the main thread. */
-importScripts('engine.js', 'book.js', 'ai.js');
+const V = self.location.search; // same version as the page
+importScripts('engine.js' + V, 'book.js' + V, 'ai.js' + V);
 const searcher = new ChessAI.Searcher();
 self.onmessage = (e) => {
   const d = e.data;

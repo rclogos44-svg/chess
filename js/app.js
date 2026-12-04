@@ -8,6 +8,8 @@
   const R = window.ChessReview;
   const Book = window.ChessBook;
   const $ = (id) => document.getElementById(id);
+  // version string from this script's URL, passed on to workers so all files always match
+  const VERSION = (document.currentScript && document.currentScript.src.split('?')[1]) ? '?' + document.currentScript.src.split('?')[1] : '';
   const PIECE_LETTER = ' PNBRQK';
 
   // ---------------------------------------------------------------- storage
@@ -30,7 +32,7 @@
   const pending = new Map();
   function createWorker() {
     try {
-      const w = new Worker('js/worker.js');
+      const w = new Worker('js/worker.js' + VERSION);
       w.onmessage = (e) => { const cb = pending.get(e.data.id); pending.delete(e.data.id); if (cb) cb(e.data); };
       w.onerror = (err) => { console.warn('Worker failed, using main thread', err); if (err.preventDefault) err.preventDefault(); worker = null; flushPendingOnMainThread(); };
       return w;
@@ -72,7 +74,7 @@
       workers = [];
       for (let i = 0; i < size; i++) {
         let w;
-        try { w = new Worker('js/worker.js'); } catch (e) { break; }
+        try { w = new Worker('js/worker.js' + VERSION); } catch (e) { break; }
         w.onmessage = (e) => { const t = busy.get(w); busy.delete(w); if (t && !t.cancelled) t.resolve(e.data); pump(); };
         w.onerror = (err) => {
           if (err.preventDefault) err.preventDefault();
@@ -1399,10 +1401,11 @@
 
   // ---------------------------------------------------------------- wiring
   function init() {
-    setupBoardInput();
-    renderHome();
-    renderSettings();
-    updateSoundBtn();
+    const safe = (fn) => { try { fn(); } catch (e) { console.error(e); } };
+    safe(setupBoardInput);
+    safe(renderHome);
+    safe(renderSettings);
+    safe(updateSoundBtn);
 
     $('playBtn').onclick = () => { Sound.unlock(); startFromHome(); };
     $('localBtn').onclick = () => { Sound.unlock(); newGame({ mode: 'local', tc: parseTC(settings.tc) }); };
