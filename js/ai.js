@@ -229,6 +229,7 @@
       const fl = mFlags(m);
       const quiet = !(fl & (F_CAPTURE | F_PROMO));
       const movingIdx = pidx(b[mFrom(m)]) * 128 + mTo(m);
+      if (root && m === this.exclude) continue;
       pos.makeMove(m);
       if (pos.attacked(pos.kingSq(us), -us)) { pos.undoMove(); continue; }
       legal++;
@@ -268,6 +269,7 @@
     }
     if (legal === 0) return inCheck ? -MATE + ply : 0;
 
+    if (root && this.exclude) return best;
     let store = best;
     if (store > MATE - 1000) store += ply; else if (store < -MATE + 1000) store -= ply;
     this.ttKey[idx] = pos.hhi;
@@ -290,8 +292,9 @@
   S.think = function (pos, opts) {
     opts = opts || {};
     this.reset(opts);
-    const legal = pos.moves();
+    const legal = pos.moves().filter((m) => m !== opts.exclude);
     if (!legal.length) return { move: 0, score: 0, depth: 0, nodes: 0 };
+    this.exclude = opts.exclude || 0;
     this.noise = null;
     if (opts.noise) {
       this.noise = new Map();
@@ -315,6 +318,7 @@
       if (opts.timeMs && Date.now() - start > opts.timeMs * 0.55) break;
     }
     this.noise = null;
+    this.exclude = 0;
     return { move: best, score: bestScore, depth: done, nodes: this.nodes };
   };
 
@@ -336,9 +340,11 @@
     return out;
   };
 
-  function softmaxPick(list, temp) {
-    let max = -Infinity;
-    for (const x of list) { x.c = Math.max(-3000, Math.min(3000, x.score)); if (x.c > max) max = x.c; }
+  // Pick among the top `topN` moves, weighted by softmax(score / temp).
+  function softmaxPick(list, temp, topN) {
+    for (const x of list) x.c = Math.max(-3000, Math.min(3000, x.score));
+    list = list.slice().sort((a, b) => b.c - a.c).slice(0, topN || 4);
+    const max = list[0].c;
     let sum = 0;
     for (const x of list) { x.w = Math.exp((x.c - max) / temp); sum += x.w; }
     let r = Math.random() * sum;
@@ -348,44 +354,47 @@
 
   /*
    * Bot config:
-   *  depth        fixed search depth (for sampled bots) or max depth (for engine bots)
-   *  temp         softmax temperature in centipawns (0 = always best move)
-   *  blunder      probability of a "blunder" move this turn
-   *  blunderTemp  temperature used for blunders (omitted = fully random move)
+   *  bookPlies    plays opening-book moves for this many plies (half-moves)
+   *  favorites    opening names this bot prefers when choosing book moves
+   *  random       probability of a completely random move
+   *  shallow      probability of a "human" mistake: a natural-looking move chosen
+   *               by looking only one move ahead (doesn't see the reply, so it hangs pieces)
+   *  shallowTemp  randomness of those shallow moves (centipawns)
+   *  depth        fixed search depth (sampled bots) or max depth (engine bots)
+   *  topN         only the best N moves are candidates (default 4)
+ *  temp         softmax temperature in centipawns for normal moves (0 = always best)
    *  simple       material-only evaluation
-   *  noQs         no quiescence at depth 1 (hangs pieces)
    *  time         ms of thinking for engine bots
    *  noise        random centipawn bonus per root move (engine bots)
- *  book         probability of playing an opening-book move when one exists
    */
   function chooseMove(pos, cfg, searcher, ctx) {
     const legal = pos.moves();
     if (!legal.length) return null;
     searcher = searcher || new Searcher();
     ctx = ctx || {};
-    const ply = pos.history.length;
+    const ply = pos.history.length + (ctx.plyOffset || 0);
 
-    // Opening book (only for games from the standard start position)
     const Book = global.ChessBook || (typeof require !== 'undefined' ? require('./book.js') : null);
-    if (Book && cfg.book && ctx.fromStart && ctx.played && Math.random() < cfg.book) {
-      const u = Book.bookMove(E.Chess, ctx.played);
+    if (Book && ply < (cfg.bookPlies || 0)) {
+      const u = Book.bookMove(E.Chess, pos.fen(), cfg.favorites);
       const m = u && pos.moveFromUci(u);
       if (m) return { move: m, uci: u, score: null, depth: 0, kind: 'book' };
     }
 
-    if (cfg.blunder && Math.random() < cfg.blunder) {
-      if (!cfg.blunderTemp) {
-        const m = legal[(Math.random() * legal.length) | 0];
-        return { move: m, uci: pos.uci(m), score: null, depth: 0, kind: 'random' };
-      }
-      const list = searcher.rootScores(pos, Math.min(cfg.depth || 1, 2), { simple: cfg.simple });
-      const x = softmaxPick(list, cfg.blunderTemp);
-      return { move: x.move, uci: pos.uci(x.move), score: x.score, depth: 1, kind: 'blunder' };
+    if (cfg.random && Math.random() < cfg.random) {
+      const m = legal[(Math.random() * legal.length) | 0];
+      return { move: m, uci: pos.uci(m), score: null, depth: 0, kind: 'random' };
+    }
+
+    if (cfg.shallow && Math.random() < cfg.shallow) {
+      const list = searcher.rootScores(pos, 1, { simple: cfg.simple, noQuiescence: true });
+      const x = softmaxPick(list, cfg.shallowTemp || 40, cfg.topN || 4);
+      return { move: x.move, uci: pos.uci(x.move), score: x.score, depth: 1, kind: 'shallow' };
     }
 
     if (cfg.temp) {
-      const list = searcher.rootScores(pos, cfg.depth || 1, { simple: cfg.simple, noQuiescence: cfg.noQs });
-      const x = softmaxPick(list, cfg.temp);
+      const list = searcher.rootScores(pos, cfg.depth || 1, { simple: cfg.simple });
+      const x = softmaxPick(list, cfg.temp, cfg.topN || 4);
       return { move: x.move, uci: pos.uci(x.move), score: x.score, depth: cfg.depth || 1, kind: 'sampled' };
     }
 
@@ -394,7 +403,30 @@
     return { move: r.move, uci: pos.uci(r.move), score: r.score, depth: r.depth, nodes: r.nodes, kind: 'search' };
   }
 
-  const api = { Searcher, evaluate, chooseMove, MATE };
+  /*
+   * Analyse a position for game review / move feedback.
+   * Scores are from the side to move's point of view, in centipawns.
+   * Mates are reported as mate = N (side to move mates in N) or -N (gets mated);
+   * mate = 0 means the side to move is already checkmated.
+   */
+  function analyze(pos, opts, searcher) {
+    opts = opts || {};
+    searcher = searcher || new Searcher();
+    const legal = pos.moves();
+    if (!legal.length) {
+      return pos.inCheck() ? { cp: -MATE, mate: 0, best: null, second: null, depth: 0, legal: 0 } : { cp: 0, mate: null, best: null, second: null, depth: 0, legal: 0 };
+    }
+    const toMate = (s) => (s > MATE - 1000 ? Math.ceil((MATE - s) / 2) : s < -MATE + 1000 ? -Math.ceil((MATE + s) / 2) : null);
+    const r = searcher.think(pos, { timeMs: opts.timeMs || 500, maxDepth: opts.maxDepth || 64 });
+    const out = { cp: r.score, mate: toMate(r.score), best: pos.uci(r.move), second: null, secondMate: null, depth: r.depth, legal: legal.length };
+    if (legal.length > 1 && opts.second !== false) {
+      const r2 = searcher.think(pos, { timeMs: (opts.timeMs || 500) * 0.5, maxDepth: Math.max(1, r.depth - 1), exclude: r.move });
+      out.second = r2.score; out.secondMate = toMate(r2.score); out.secondMove = pos.uci(r2.move);
+    }
+    return out;
+  }
+
+  const api = { Searcher, evaluate, chooseMove, analyze, MATE };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else global.ChessAI = api;
 })(typeof self !== 'undefined' ? self : this);

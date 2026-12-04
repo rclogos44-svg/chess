@@ -41,10 +41,10 @@ for (const b of BOTS) {
 // Opening book: every line is legal, and book bots follow it
 const Book = require('../js/book.js');
 let bookOk = true;
-try { check('book lines legal', Book.lines(Chess).length === Book.LINES.length); } catch (e) { bookOk = false; check('book lines legal', false, e.message); }
+try { check('book lines legal', Book.build(Chess).size > 500); } catch (e) { bookOk = false; check('book lines legal', false, e.message); }
 if (bookOk) {
   const pos = new Chess();
-  const res = chooseMove(pos, { book: 1, depth: 2, temp: 30 }, s, { fromStart: true, played: [] });
+  const res = chooseMove(pos, { bookPlies: 10, depth: 2, temp: 30 }, s);
   check('book move from start', res.kind === 'book', res.uci);
 }
 process.exit(ok ? 0 : 1);

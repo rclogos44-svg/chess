@@ -1,64 +1,204 @@
-/* Tiny synthesized sound effects (no audio files needed). */
+/*
+ * Sound effects, synthesised in the browser (no audio files).
+ * Piece sounds use modal synthesis: a short contact "click" plus the damped
+ * resonances of a wooden piece and board, with slight random variation each play.
+ * Feedback sounds (brilliant, great, blunder…) and checkmate are bell-like jingles.
+ */
 (function (global) {
   'use strict';
-  let ctx = null;
-  let enabled = true;
+  let ctx = null, master = null;
+  let enabled = true, volume = 0.9;
+  const cache = new Map();
+
   function ac() {
     if (!ctx) {
       const AC = global.AudioContext || global.webkitAudioContext;
       if (!AC) return null;
       ctx = new AC();
+      master = ctx.createGain();
+      master.gain.value = volume;
+      // gentle compressor keeps layered sounds clean
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -10; comp.ratio.value = 4; comp.attack.value = 0.002; comp.release.value = 0.1;
+      master.connect(comp); comp.connect(ctx.destination);
     }
     if (ctx.state === 'suspended') ctx.resume();
     return ctx;
   }
-  function knock(t, { freq = 900, q = 1.2, vol = 0.5, dur = 0.07 } = {}) {
-    const a = ac(); if (!a) return;
-    const len = Math.floor(a.sampleRate * dur);
-    const buf = a.createBuffer(1, len, a.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 4);
-    const src = a.createBufferSource(); src.buffer = buf;
-    const f = a.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q;
-    const g = a.createGain(); g.gain.value = vol;
-    src.connect(f); f.connect(g); g.connect(a.destination);
-    src.start(a.currentTime + t);
-    const o = a.createOscillator(), og = a.createGain();
-    o.type = 'sine'; o.frequency.setValueAtTime(freq / 6, a.currentTime + t);
-    og.gain.setValueAtTime(vol * 0.6, a.currentTime + t);
-    og.gain.exponentialRampToValueAtTime(0.001, a.currentTime + t + 0.06);
-    o.connect(og); og.connect(a.destination);
-    o.start(a.currentTime + t); o.stop(a.currentTime + t + 0.07);
+
+  // ---------- synthesis helpers (write into Float32Array) ----------
+  let seed = 12345;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296 * 2 - 1; };
+
+  function modes(buf, sr, t0, list, gain, pitch) {
+    const i0 = Math.floor(t0 * sr);
+    for (const [f0, a, decay] of list) {
+      const f = f0 * (pitch || 1), w = 2 * Math.PI * f / sr, ph = Math.random() * 6.28;
+      const n = Math.min(buf.length - i0, Math.floor(decay * 7 * sr));
+      const k = Math.exp(-1 / (decay * sr));
+      let env = 1;
+      for (let i = 0; i < n; i++) {
+        const att = i < sr * 0.0006 ? i / (sr * 0.0006) : 1;
+        buf[i0 + i] += gain * a * Math.sin(w * i + ph) * env * att;
+        env *= k;
+      }
+    }
   }
-  function tone(t, freq, dur, vol = 0.15, type = 'sine') {
-    const a = ac(); if (!a) return;
-    const o = a.createOscillator(), g = a.createGain();
-    o.type = type; o.frequency.value = freq;
-    g.gain.setValueAtTime(0.0001, a.currentTime + t);
-    g.gain.exponentialRampToValueAtTime(vol, a.currentTime + t + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.0001, a.currentTime + t + dur);
-    o.connect(g); g.connect(a.destination);
-    o.start(a.currentTime + t); o.stop(a.currentTime + t + dur + 0.02);
+  // filtered noise burst (one-pole low-pass + high-pass)
+  function noise(buf, sr, t0, decay, gain, lp, hp) {
+    const i0 = Math.floor(t0 * sr), n = Math.min(buf.length - i0, Math.floor(decay * 8 * sr));
+    const k = Math.exp(-1 / (decay * sr));
+    const al = 1 - Math.exp(-2 * Math.PI * (lp || 6000) / sr), ah = Math.exp(-2 * Math.PI * (hp || 200) / sr);
+    let env = 1, l = 0, hpPrevIn = 0, hpOut = 0;
+    for (let i = 0; i < n; i++) {
+      l += al * (rnd() - l);
+      hpOut = ah * (hpOut + l - hpPrevIn); hpPrevIn = l;
+      buf[i0 + i] += gain * hpOut * env;
+      env *= k;
+    }
   }
+  function bell(buf, sr, t0, f, gain, decay) {
+    modes(buf, sr, t0, [[f, 1, decay], [f * 2.0, 0.45, decay * 0.6], [f * 2.76, 0.25, decay * 0.4], [f * 4.07, 0.12, decay * 0.25], [f * 5.4, 0.06, decay * 0.15]], gain);
+  }
+  function soft(buf, sr, t0, f, gain, decay) { // mellow tone (sine + octave)
+    modes(buf, sr, t0, [[f, 1, decay], [f * 2, 0.2, decay * 0.5], [f * 3, 0.05, decay * 0.3]], gain);
+  }
+  function boom(buf, sr, t0, f0, f1, gain, decay) { // pitch-dropping low thump
+    const i0 = Math.floor(t0 * sr), n = Math.min(buf.length - i0, Math.floor(decay * 6 * sr));
+    let ph = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / sr, f = f1 + (f0 - f1) * Math.exp(-t / 0.05);
+      ph += 2 * Math.PI * f / sr;
+      const att = i < sr * 0.002 ? i / (sr * 0.002) : 1;
+      buf[i0 + i] += gain * Math.sin(ph) * Math.exp(-t / decay) * att;
+    }
+  }
+  function swell(buf, sr, t0, dur, gain, lp) { // airy whoosh that fades in and out
+    const i0 = Math.floor(t0 * sr), n = Math.min(buf.length - i0, Math.floor(dur * sr));
+    const al = 1 - Math.exp(-2 * Math.PI * lp / sr);
+    let l = 0;
+    for (let i = 0; i < n; i++) {
+      l += al * (rnd() - l);
+      const x = i / n, env = Math.sin(Math.PI * Math.pow(x, 0.6)) ** 2;
+      buf[i0 + i] += gain * l * env;
+    }
+  }
+
+  // A wooden piece set down on a wooden board.
+  const WOOD = [[118, 0.55, 0.028], [262, 0.4, 0.022], [540, 0.55, 0.016], [960, 0.38, 0.011], [1580, 0.26, 0.008], [2650, 0.14, 0.005], [3900, 0.07, 0.003]];
+  function knock(b, sr, t, g, pitch) {
+    noise(b, sr, t, 0.0022, 0.9 * g, 5500, 300);
+    modes(b, sr, t, WOOD, g, pitch);
+    boom(b, sr, t, 180 * (pitch || 1), 95, 0.35 * g, 0.03);
+  }
+  // Piece striking another piece (higher, harder) — used for captures.
+  const CLACK = [[820, 0.5, 0.012], [1390, 0.45, 0.01], [2210, 0.35, 0.007], [3320, 0.22, 0.005], [4700, 0.1, 0.003]];
+  function clack(b, sr, t, g) { noise(b, sr, t, 0.0016, 1.1 * g, 8000, 900); modes(b, sr, t, CLACK, g); }
+
+  const N = (n) => 440 * Math.pow(2, (n - 69) / 12); // MIDI note -> Hz
+
+  const RECIPES = {
+    move: { len: 0.25, lvl: 0.85, fn(b, sr) { knock(b, sr, 0, 1); } },
+    capture: { len: 0.3, lvl: 0.95, fn(b, sr) { clack(b, sr, 0, 1); knock(b, sr, 0.028, 0.85, 0.94); clack(b, sr, 0.06, 0.18); } },
+    castle: { len: 0.4, lvl: 0.85, fn(b, sr) { knock(b, sr, 0, 0.9); knock(b, sr, 0.13, 0.85, 1.07); } },
+    check: { len: 0.7, lvl: 0.8, fn(b, sr) { knock(b, sr, 0, 1); bell(b, sr, 0.05, N(88), 0.16, 0.18); bell(b, sr, 0.13, N(95), 0.13, 0.25); } },
+    promote: { len: 0.8, lvl: 0.8, fn(b, sr) { knock(b, sr, 0, 0.9); [84, 88, 91, 96].forEach((n, i) => bell(b, sr, 0.06 + i * 0.06, N(n), 0.12, 0.25)); } },
+    checkmate: {
+      len: 2.6, lvl: 0.95,
+      fn(b, sr) {
+        knock(b, sr, 0, 1.2, 0.85);
+        boom(b, sr, 0.01, 120, 48, 0.9, 0.45);
+        noise(b, sr, 0.01, 0.12, 0.25, 900, 40);
+        // triumphant chord, then a sparkle on top
+        [60, 64, 67, 72].forEach((n, i) => bell(b, sr, 0.18 + i * 0.07, N(n), 0.2, 1.1));
+        [76, 79, 84].forEach((n, i) => bell(b, sr, 0.5 + i * 0.05, N(n), 0.12, 0.9));
+        swell(b, sr, 0.25, 1.4, 0.08, 3000);
+        [88, 91, 96, 100].forEach((n, i) => bell(b, sr, 0.7 + i * 0.09, N(n), 0.05, 0.6));
+      },
+    },
+    start: { len: 0.9, lvl: 0.55, fn(b, sr) { bell(b, sr, 0, N(79), 0.25, 0.35); bell(b, sr, 0.14, N(84), 0.25, 0.6); } },
+    win: { len: 1.6, lvl: 0.6, fn(b, sr) { [72, 76, 79, 84, 88].forEach((n, i) => bell(b, sr, i * 0.09, N(n), 0.2, 0.7)); swell(b, sr, 0.1, 1.0, 0.06, 2500); } },
+    lose: { len: 1.4, lvl: 0.55, fn(b, sr) { [69, 65, 62].forEach((n, i) => soft(b, sr, i * 0.18, N(n), 0.3, 0.5)); } },
+    draw: { len: 1.2, lvl: 0.55, fn(b, sr) { bell(b, sr, 0, N(76), 0.22, 0.45); bell(b, sr, 0.18, N(76), 0.22, 0.6); } },
+    illegal: { len: 0.25, lvl: 0.45, fn(b, sr) { modes(b, sr, 0, [[150, 1, 0.05], [300, 0.5, 0.04], [450, 0.3, 0.03]], 0.6); } },
+    lowtime: { len: 0.15, lvl: 0.35, fn(b, sr) { bell(b, sr, 0, N(93), 0.3, 0.05); } },
+    // ---- move feedback ----
+    brilliant: {
+      len: 2.4, lvl: 0.85,
+      fn(b, sr) {
+        // shimmering rising arpeggio, a warm chord underneath and a sparkle tail
+        swell(b, sr, 0, 0.9, 0.12, 5000);
+        [76, 80, 83, 88, 92, 95, 100].forEach((n, i) => bell(b, sr, 0.05 + i * 0.055, N(n), 0.2 - i * 0.015, 0.6));
+        [64, 68, 71, 76].forEach((n) => soft(b, sr, 0.36, N(n), 0.11, 1.1));
+        for (let i = 0; i < 14; i++) bell(b, sr, 0.55 + i * 0.07 + Math.random() * 0.03, N(96 + ((i * 5) % 12)), 0.05 * (1 - i / 16), 0.25);
+      },
+    },
+    great: {
+      len: 1.4, lvl: 0.75,
+      fn(b, sr) {
+        bell(b, sr, 0, N(81), 0.25, 0.5);
+        bell(b, sr, 0.11, N(88), 0.25, 0.8);
+        soft(b, sr, 0.11, N(69), 0.12, 0.8);
+        swell(b, sr, 0.05, 0.6, 0.05, 4000);
+      },
+    },
+    best: { len: 0.7, lvl: 0.45, fn(b, sr) { bell(b, sr, 0, N(84), 0.25, 0.35); bell(b, sr, 0.07, N(91), 0.15, 0.4); } },
+    book: { len: 0.5, lvl: 0.35, fn(b, sr) { soft(b, sr, 0, N(79), 0.3, 0.2); } },
+    inaccuracy: { len: 0.5, lvl: 0.4, fn(b, sr) { soft(b, sr, 0, N(74), 0.3, 0.18); soft(b, sr, 0.09, N(72), 0.25, 0.22); } },
+    mistake: { len: 0.7, lvl: 0.5, fn(b, sr) { soft(b, sr, 0, N(71), 0.3, 0.22); soft(b, sr, 0.12, N(66), 0.3, 0.32); } },
+    miss: { len: 0.7, lvl: 0.5, fn(b, sr) { soft(b, sr, 0, N(69), 0.3, 0.15); soft(b, sr, 0.1, N(69), 0.25, 0.15); soft(b, sr, 0.2, N(64), 0.25, 0.3); } },
+    blunder: {
+      len: 1.3, lvl: 0.65,
+      fn(b, sr) {
+        soft(b, sr, 0, N(62), 0.35, 0.3); soft(b, sr, 0.0, N(62) * 1.01, 0.2, 0.3);
+        soft(b, sr, 0.22, N(56), 0.35, 0.6); soft(b, sr, 0.22, N(56) * 0.99, 0.2, 0.6);
+        boom(b, sr, 0.22, 110, 55, 0.4, 0.25);
+      },
+    },
+  };
+
+  function getBuffer(kind) {
+    const a = ac(); if (!a) return null;
+    if (cache.has(kind)) return cache.get(kind);
+    const r = RECIPES[kind]; if (!r) return null;
+    const sr = a.sampleRate, len = Math.floor(r.len * sr);
+    const data = new Float32Array(len);
+    r.fn(data, sr);
+    let peak = 0;
+    for (let i = 0; i < len; i++) peak = Math.max(peak, Math.abs(data[i]));
+    const g = peak > 0 ? r.lvl / peak : 1;
+    const fade = Math.floor(0.02 * sr);
+    for (let i = 0; i < len; i++) data[i] *= g * (i > len - fade ? (len - i) / fade : 1);
+    const buf = a.createBuffer(1, len, sr);
+    buf.getChannelData(0).set(data);
+    cache.set(kind, buf);
+    return buf;
+  }
+
+  const VARY = { move: 1, capture: 1, castle: 1, check: 0.4 }; // per-play pitch variation
+
   const Sound = {
+    kinds: Object.keys(RECIPES),
     setEnabled(v) { enabled = v; },
-    unlock() { ac(); },
-    play(kind) {
-      if (!enabled) return;
+    isEnabled() { return enabled; },
+    setVolume(v) { volume = v; if (master) master.gain.value = v; },
+    unlock() {
+      const a = ac();
+      if (a && !cache.size) setTimeout(() => ['move', 'capture', 'castle', 'check'].forEach(getBuffer), 0);
+    },
+    play(kind, force) {
+      if (!enabled && !force) return;
       try {
-        switch (kind) {
-          case 'move': knock(0, { freq: 1100, vol: 0.55 }); break;
-          case 'capture': knock(0, { freq: 1700, vol: 0.7, q: 0.8 }); knock(0.035, { freq: 800, vol: 0.45 }); break;
-          case 'castle': knock(0, { freq: 1100, vol: 0.5 }); knock(0.09, { freq: 1000, vol: 0.5 }); break;
-          case 'check': knock(0, { freq: 1200, vol: 0.5 }); tone(0.02, 880, 0.18, 0.12, 'triangle'); break;
-          case 'promote': knock(0, { freq: 1100, vol: 0.5 }); tone(0.03, 660, 0.12, 0.1); tone(0.12, 990, 0.18, 0.1); break;
-          case 'illegal': tone(0, 160, 0.12, 0.12, 'square'); break;
-          case 'start': tone(0, 523, 0.15, 0.1); tone(0.1, 784, 0.25, 0.1); break;
-          case 'win': [523, 659, 784, 1047].forEach((f, i) => tone(i * 0.11, f, 0.3, 0.1, 'triangle')); break;
-          case 'lose': [392, 330, 262].forEach((f, i) => tone(i * 0.16, f, 0.35, 0.1, 'triangle')); break;
-          case 'draw': tone(0, 440, 0.25, 0.1, 'triangle'); tone(0.15, 440, 0.3, 0.1, 'triangle'); break;
-          case 'lowtime': tone(0, 1000, 0.08, 0.08, 'square'); break;
-        }
+        const a = ac(); if (!a) return;
+        const buf = getBuffer(kind); if (!buf) return;
+        const src = a.createBufferSource();
+        src.buffer = buf;
+        const v = VARY[kind] || 0;
+        if (v) src.playbackRate.value = 1 + (Math.random() * 2 - 1) * 0.035 * v;
+        const g = a.createGain();
+        g.gain.value = v ? 0.9 + Math.random() * 0.1 : 1;
+        src.connect(g); g.connect(master);
+        src.start();
       } catch (e) { /* audio is optional */ }
     },
   };

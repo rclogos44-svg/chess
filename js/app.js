@@ -5,6 +5,8 @@
   const { Chess, START_FEN, WHITE, BLACK, F_CAPTURE, F_CASTLE, F_PROMO, mFrom, mTo, mFlags, mPromo, sqName } = E;
   const BOTS = window.CHESS_BOTS;
   const Sound = window.ChessSound;
+  const R = window.ChessReview;
+  const Book = window.ChessBook;
   const $ = (id) => document.getElementById(id);
   const PIECE_LETTER = ' PNBRQK';
 
@@ -15,11 +17,12 @@
     del(k) { try { localStorage.removeItem('chessbots.' + k); } catch (e) { /* ignore */ } },
   };
   const settings = Object.assign(
-    { theme: 'green', legal: true, coords: true, anim: true, sound: true, autoQueen: false, chat: true, color: 'r', tc: 'none', botId: 'nora' },
+    { theme: 'green', legal: true, coords: true, anim: true, sound: true, volume: 90, autoQueen: false, chat: true, color: 'r', tc: 'none', botId: 'nora', feedback: false, evalBar: false },
     store.get('settings', {})
   );
   const saveSettings = () => store.set('settings', settings);
   Sound.setEnabled(settings.sound);
+  Sound.setVolume(settings.volume / 100);
 
   // ---------------------------------------------------------------- engine (worker with fallback)
   let worker = null, reqSeq = 0;
@@ -59,6 +62,75 @@
   }
   worker = createWorker();
 
+  // ---------------------------------------------------------------- analysis pool (for feedback & review)
+  const Analysis = (() => {
+    const size = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+    let workers = [], queue = [], seq = 0, mainBusy = false, fallback = null;
+    const busy = new Map();
+    function spawn() {
+      workers = [];
+      for (let i = 0; i < size; i++) {
+        let w;
+        try { w = new Worker('js/worker.js'); } catch (e) { break; }
+        w.onmessage = (e) => { const t = busy.get(w); busy.delete(w); if (t && !t.cancelled) t.resolve(e.data); pump(); };
+        w.onerror = (err) => {
+          if (err.preventDefault) err.preventDefault();
+          const t = busy.get(w); busy.delete(w);
+          workers = workers.filter((x) => x !== w);
+          if (t && !t.cancelled) queue.unshift(t);
+          pump();
+        };
+        workers.push(w);
+      }
+    }
+    function runMain() {
+      if (mainBusy) return;
+      mainBusy = true;
+      setTimeout(() => {
+        mainBusy = false;
+        const t = queue.shift();
+        if (t && !t.cancelled) {
+          if (!fallback) fallback = new window.ChessAI.Searcher();
+          const pos = new Chess(t.fen);
+          for (const u of t.moves) pos.makeMove(pos.moveFromUci(u));
+          t.resolve(window.ChessAI.analyze(pos, { timeMs: t.timeMs, maxDepth: 30 }, fallback));
+        }
+        if (queue.length) pump();
+      }, 20);
+    }
+    function pump() {
+      while (queue.length) {
+        if (!workers.length) { runMain(); return; }
+        const w = workers.find((x) => !busy.has(x));
+        if (!w) return;
+        const t = queue.shift();
+        if (t.cancelled) continue;
+        busy.set(w, t);
+        w.postMessage({ type: 'analyze', id: ++seq, fen: t.fen, moves: t.moves, timeMs: t.timeMs, maxDepth: 30 });
+      }
+    }
+    spawn();
+    return {
+      request(fen, moves, timeMs, priority) {
+        return new Promise((resolve) => {
+          const t = { fen, moves, timeMs, resolve, cancelled: false };
+          if (priority) queue.unshift(t); else queue.push(t);
+          pump();
+        });
+      },
+      cancelAll() {
+        for (const t of queue) t.cancelled = true;
+        queue = [];
+        if (busy.size) {
+          for (const t of busy.values()) t.cancelled = true;
+          busy.clear();
+          for (const w of workers) w.terminate();
+          spawn();
+        }
+      },
+    };
+  })();
+
   // ---------------------------------------------------------------- game state
   let G = null; // current game
   let flipped = false;
@@ -78,6 +150,7 @@
 
   function newGame(opts) {
     cancelEngine();
+    Analysis.cancelAll();
     stopClock();
     const tc = opts.tc || null;
     G = {
@@ -89,6 +162,7 @@
       tc, clock: tc ? { w: tc.base * 1000, b: tc.base * 1000 } : null, tickFrom: 0,
       over: null, thinking: false, reqId: 0, hints: 0, takebacks: 0,
       date: new Date(),
+      an: [], cls: [], reviewing: null, showBest: true,
     };
     G.pos = new Chess(G.startFen);
     G.fens.push(G.pos.fen());
@@ -114,6 +188,7 @@
     startClock();
     maybeBotMove();
     saveGame();
+    liveFeedback();
   }
 
   function recordMove(m) {
@@ -140,7 +215,7 @@
 
   // ---------------------------------------------------------------- moves
   function playerOwnsTurn() {
-    if (!G || G.over || G.thinking) return false;
+    if (!G || G.over || G.thinking || G.reviewing) return false;
     if (G.mode === 'local') return true;
     return G.pos.turn === G.playerColor;
   }
@@ -177,7 +252,8 @@
 
     const fl = mFlags(m);
     const st = G.pos.status();
-    if (G.pos.inCheck()) Sound.play('check');
+    if (st.over && st.reason === 'checkmate') Sound.play('checkmate');
+    else if (G.pos.inCheck()) Sound.play('check');
     else if (fl & F_PROMO) Sound.play('promote');
     else if (fl & F_CASTLE) Sound.play('castle');
     else if (fl & F_CAPTURE) Sound.play('capture');
@@ -191,13 +267,14 @@
     }
 
     renderAll(animate ? m : null);
+    liveFeedback();
     if (st.over) { endGame(st); return; }
     saveGame();
     maybeBotMove();
   }
 
   function maybeBotMove() {
-    if (!G || G.over || G.mode !== 'bot' || G.pos.turn === G.playerColor) { updateStatus(); return; }
+    if (!G || G.over || G.reviewing || G.mode !== 'bot' || G.pos.turn === G.playerColor) { updateStatus(); return; }
     G.thinking = true;
     const reqId = ++G.reqId;
     const started = performance.now();
@@ -245,6 +322,9 @@
     } else undoOne();
     G.takebacks++;
     G.over = null;
+    G.reviewing = null;
+    G.an.length = Math.min(G.an.length, G.moves.length + 1);
+    G.cls.length = Math.min(G.cls.length, G.moves.length);
     G.view = G.moves.length;
     G.legal = G.pos.moves();
     G.tickFrom = performance.now();
@@ -253,6 +333,7 @@
     renderAll();
     saveGame();
     maybeBotMove();
+    liveFeedback();
   }
 
   function flagFall(color) {
@@ -293,7 +374,8 @@
       const winner = st.result === '1-0' ? WHITE : BLACK;
       outcome = G.mode === 'local' ? 'win' : winner === G.playerColor ? 'win' : 'lose';
     }
-    Sound.play(G.mode === 'local' ? (outcome === 'draw' ? 'draw' : 'win') : outcome);
+    // checkmate already played its own fanfare on the final move
+    if (st.reason !== 'checkmate') Sound.play(G.mode === 'local' ? (outcome === 'draw' ? 'draw' : 'win') : outcome);
     if (G.bot) {
       const stats = store.get('stats', {});
       const s = stats[G.bot.id] || { w: 0, l: 0, d: 0 };
@@ -302,7 +384,7 @@
       botSay(outcome === 'win' ? 'lose' : outcome === 'lose' ? 'win' : 'draw', 5000);
     }
     const game = G;
-    setTimeout(() => { if (G === game) showGameOver(outcome); }, 700);
+    setTimeout(() => { if (G === game) showGameOver(outcome); }, st.reason === 'checkmate' ? 1300 : 700);
   }
 
   // ---------------------------------------------------------------- hint
@@ -404,6 +486,7 @@
     renderHead();
     updateStatus();
     updateButtons();
+    renderReview();
   }
 
   function renderBoard(animMove) {
@@ -425,7 +508,12 @@
         const sq = crToSq(c, r);
         const light = ((sq >> 4) + (sq & 7)) & 1;
         let cls = 'sq ' + (light ? 'l' : 'd');
-        if (last && (sq === mFrom(last) || sq === mTo(last))) cls += ' last';
+        let tint = '';
+        if (last && (sq === mFrom(last) || sq === mTo(last))) {
+          cls += ' last';
+          const c0 = showFeedback() && G.cls[G.view - 1];
+          if (c0 && G.reviewing) tint = ` style="--hl:${hexA(R.CLASSES[c0.cls].color, 0.5)}"`;
+        }
         if (sq === selected && isLive()) cls += ' sel';
         if (sq === checkSq) cls += ' check';
         if (marks.has(sq)) cls += ' mark';
@@ -433,7 +521,7 @@
         let coords = '';
         if (c === 0) coords += `<span class="coord rank">${(sq >> 4) + 1}</span>`;
         if (r === 7) coords += `<span class="coord file">${'abcdefgh'[sq & 7]}</span>`;
-        html += `<div class="${cls}" data-sq="${sq}">${coords}</div>`;
+        html += `<div class="${cls}" data-sq="${sq}"${tint}>${coords}</div>`;
       }
     }
     html += '</div><div class="pieces">';
@@ -444,10 +532,12 @@
       const { c, r } = sqToCR(sq);
       html += `<div class="piece ${pieceClass(p)}" data-sq="${sq}" style="transform:translate(${c * 100}%,${r * 100}%)"></div>`;
     }
-    html += '</div>' + arrowsSvg();
+    html += '</div>' + arrowsSvg(reviewArrows());
     board.innerHTML = html;
 
     if (animMove && settings.anim) animate(animMove);
+    renderBadge(!!animMove);
+    renderEvalBar();
   }
 
   function animate(m) {
@@ -473,10 +563,12 @@
     }
   }
 
-  function arrowsSvg() {
-    if (!arrows.size) return '<svg class="arrows" viewBox="0 0 8 8"></svg>';
+  function arrowsSvg(extra) {
+    const all = new Map(arrows);
+    if (extra) for (const [k, v] of extra) all.set(k, v);
+    if (!all.size) return '<svg class="arrows" viewBox="0 0 8 8"></svg>';
     let s = '<svg class="arrows" viewBox="0 0 8 8">';
-    for (const [key, kind] of arrows) {
+    for (const [key, kind] of all) {
       const [from, to] = key.split('-').map(Number);
       const a = sqToCR(from), b = sqToCR(to);
       const x1 = a.c + 0.5, y1 = a.r + 0.5, x2 = b.c + 0.5, y2 = b.r + 0.5;
@@ -490,7 +582,7 @@
         [sx + px * sw, sy + py * sw], [bx + px * sw, by + py * sw], [bx + px * hw, by + py * hw], [tx, ty],
         [bx - px * hw, by - py * hw], [bx - px * sw, by - py * sw], [sx - px * sw, sy - py * sw],
       ].map((p) => p[0].toFixed(3) + ',' + p[1].toFixed(3)).join(' ');
-      const color = kind === 'hint' ? 'rgba(60,160,255,0.85)' : 'rgba(255,170,0,0.8)';
+      const color = kind === 'hint' ? 'rgba(60,160,255,0.85)' : kind === 'best' ? 'rgba(129,182,76,0.9)' : 'rgba(255,170,0,0.8)';
       s += `<polygon points="${pts}" fill="${color}"/>`;
     }
     return s + '</svg>';
@@ -587,6 +679,7 @@
   function setStatus(html) { $('status').innerHTML = html; }
   function updateStatus() {
     if (!G) return;
+    if (G.reviewing) { setStatus(G.reviewing.done ? '⭐ <b>Game Review</b>' : '⭐ <b>Game Review</b> — analyzing…'); return; }
     if (G.over) {
       const r = G.over.result;
       let t;
@@ -622,13 +715,20 @@
       html += `<div class="result">${G.over.result.replace('1/2-1/2', '½-½')}<small>${G.over.reason}</small></div>`;
     }
     el.innerHTML = html;
+    const op = Book.openingName(Chess, G.fens);
+    $('openingName').classList.toggle('hidden', !op);
+    $('openingName').textContent = op ? '📖 ' + op : '';
     const cur = el.querySelector('.mv.cur');
     if (cur) {
       const top = cur.offsetTop, bottom = top + cur.offsetHeight;
       if (top < el.scrollTop || bottom > el.scrollTop + el.clientHeight) el.scrollTop = top - el.clientHeight / 2;
     } else if (isLive()) el.scrollTop = el.scrollHeight;
   }
-  function mvSpan(i) { return `<span class="mv${G.view === i + 1 ? ' cur' : ''}" data-ply="${i + 1}">${G.moves[i].san}</span>`; }
+  function mvSpan(i) {
+    const c = showFeedback() && G.cls[i];
+    const icon = c ? badgeSvg(c.cls, 'mi') : '';
+    return `<span class="mv${G.view === i + 1 ? ' cur' : ''}${c ? ' c-' + c.cls : ''}" data-ply="${i + 1}">${icon}${G.moves[i].san}</span>`;
+  }
 
   function updateButtons() {
     const live = isLive();
@@ -637,6 +737,12 @@
     $('resignBtn').disabled = !G || !!G.over;
     $('navFirst').disabled = $('navPrev').disabled = !G || G.view === 0;
     $('navNext').disabled = $('navLast').disabled = !G || live;
+    $('feedbackBtn').classList.toggle('on', !!settings.feedback);
+    $('reviewBtn').disabled = !G || !G.moves.length || !!G.reviewing;
+    $('reviewBtn').classList.toggle('pulse', !!(G && G.over && !G.reviewing));
+    document.querySelector('.game-actions').classList.toggle('hidden', !!(G && G.reviewing));
+    $('reviewActions').classList.toggle('hidden', !(G && G.reviewing));
+    if (G && G.reviewing) $('rvBestBtn').classList.toggle('on', !!G.showBest);
   }
 
   function goTo(ply) {
@@ -648,9 +754,12 @@
     selected = -1; closePromotion();
     renderBoard(forwardOne ? G.moves[ply - 1].m : null);
     renderBars(); renderMoves(); updateStatus(); updateButtons();
+    renderReview();
     if (forwardOne) {
       const mv = G.moves[ply - 1];
-      Sound.play(mv.san.includes('+') || mv.san.includes('#') ? 'check' : mv.captured ? 'capture' : 'move');
+      Sound.play(mv.san.includes('#') ? 'checkmate' : mv.san.includes('+') ? 'check' : mv.captured ? 'capture' : 'move');
+      const c = showFeedback() && G.cls[ply - 1];
+      if (c && G.reviewing && FEEDBACK_SOUND[c.cls]) setTimeout(() => Sound.play(c.cls), 120);
     }
   }
 
@@ -705,6 +814,7 @@
       if (e.button === 2) { rightDown = sq; return; }
       if (e.button !== 0) return;
       if (marks.size || (arrows.size && !hintMove)) { marks.clear(); arrows.clear(); renderBoard(); }
+      if (G.reviewing) return;
       if (!isLive()) { goTo(G.moves.length); return; }
       if (!playerOwnsTurn() || sq < 0) { if (selected >= 0) { selected = -1; renderBoard(); } return; }
 
@@ -807,16 +917,20 @@
       <div class="go-players">${p(w, WHITE)}<div class="vs">${G.over.result.replace('1/2-1/2', '½-½')}</div>${p(b, BLACK)}</div>
       <div class="go-body">
         ${extra}
-        <button class="btn-play" id="goRematch">Rematch</button>
+        <button class="btn-play" id="goReview">⭐ Game Review</button>
         <div class="row2">
+          <button class="btn-secondary" id="goRematch">Rematch</button>
           <button class="btn-secondary" id="goNew">New Bot</button>
-          <button class="btn-secondary" id="goReview">Review Game</button>
         </div>
-        <button class="btn-secondary" id="goPgn">Download PGN</button>
+        <div class="row2">
+          <button class="btn-secondary" id="goClose">View Board</button>
+          <button class="btn-secondary" id="goPgn">Download PGN</button>
+        </div>
       </div>`);
     $('goRematch').onclick = () => { closeModal(); rematch(); };
     $('goNew').onclick = () => { closeModal(); goHome(); };
-    $('goReview').onclick = () => { closeModal(); };
+    $('goReview').onclick = () => { closeModal(); startReview(); };
+    $('goClose').onclick = () => { closeModal(); };
     $('goPgn').onclick = () => downloadPgn();
   }
 
@@ -824,6 +938,330 @@
     if (!G) return;
     if (G.mode === 'bot') newGame({ mode: 'bot', botId: G.bot.id, playerColor: -G.playerColor, tc: G.tc });
     else newGame({ mode: 'local', tc: G.tc });
+  }
+
+  // ---------------------------------------------------------------- analysis, feedback & review
+  const LIVE_MS = 450, REVIEW_MS = 700;
+  const FEEDBACK_SOUND = { brilliant: 1, great: 1, blunder: 1, miss: 1, mistake: 1 };
+  const showFeedback = () => !!(G && (G.reviewing ? G.reviewing.done || G.cls.length : settings.feedback));
+  function hexA(hex, a) {
+    const n = parseInt(hex.slice(1), 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+  }
+
+  // Analysis of the position after `ply` moves (cached per game).
+  function ensureAnalysis(ply, ms, priority) {
+    const game = G;
+    const ucis = game.moves.slice(0, ply).map((x) => x.uci);
+    const key = ucis.join(' ');
+    const cur = game.an[ply];
+    if (cur && cur.key === key && cur.ms >= ms) return cur.promise;
+    const entry = { ms, key, res: null, promise: null };
+    entry.promise = Analysis.request(game.startFen, ucis, ms, priority).then((res) => { entry.res = res; return res; });
+    game.an[ply] = entry;
+    return entry.promise;
+  }
+  const anRes = (ply) => { const e = G.an[ply]; return e && e.res && e.key === G.moves.slice(0, ply).map((x) => x.uci).join(' ') ? e.res : null; };
+
+  function classifyMove(i) {
+    const a = anRes(i), b = anRes(i + 1);
+    if (!a || !b) return null;
+    const pos = new Chess(G.startFen);
+    for (let k = 0; k < i; k++) pos.makeMove(G.moves[k].m);
+    const pm = G.moves[i - 1];
+    const prev = i > 0 ? { cls: G.cls[i - 1] ? G.cls[i - 1].cls : null, uci: pm.uci, captured: pm.captured } : null;
+    const r = R.classifyPly(pos, G.moves[i].uci, a, b, prev, Book);
+    G.cls[i] = r;
+    return r;
+  }
+
+  // While playing: analyse the newest positions and classify the last move.
+  function liveFeedback() {
+    if (!G || G.reviewing || !(settings.feedback || settings.evalBar)) return;
+    const game = G, n = G.moves.length, key = G.moves.map((x) => x.uci).join(' ');
+    const plies = n > 0 ? [n - 1, n] : [0];
+    Promise.all(plies.map((p) => ensureAnalysis(p, LIVE_MS, true))).then(() => {
+      if (G !== game || game.reviewing || game.moves.map((x) => x.uci).join(' ') !== key) return;
+      if (n > 0 && !game.cls[n - 1]) {
+        if (n > 1 && !game.cls[n - 2]) classifyMove(n - 2);
+        const r = classifyMove(n - 1);
+        if (r && settings.feedback) {
+          renderMoves();
+          if (G.view === n) renderBadge(true);
+          const mine = G.mode === 'local' || r.mover === G.playerColor;
+          if (mine && FEEDBACK_SOUND[r.cls]) Sound.play(r.cls);
+          if (mine && r.cls === 'brilliant') celebrate();
+        }
+      }
+      renderEvalBar();
+    });
+  }
+
+  function celebrate() {
+    const b = $('board');
+    const fx = document.createElement('div');
+    fx.className = 'brilliant-fx';
+    b.appendChild(fx);
+    setTimeout(() => fx.remove(), 1600);
+  }
+
+  function badgeSvg(cls, extraClass) {
+    const c = R.CLASSES[cls];
+    let inner;
+    switch (cls) {
+      case 'best': inner = '<path d="M12 4.2l2.3 4.8 5.2.6-3.9 3.5 1.1 5.2L12 15.7l-4.7 2.6 1.1-5.2-3.9-3.5 5.2-.6z" fill="#fff"/>'; break;
+      case 'excellent': inner = '<path d="M7 11h2.2v7H7zM10.2 11l2.4-5.2c1.2 0 1.9 1 1.6 2.2L13.8 10h3.4c.9 0 1.6.9 1.4 1.8l-1.1 4.9c-.2.8-.8 1.3-1.6 1.3h-5.7z" fill="#fff"/>'; break;
+      case 'good': inner = '<path d="M7 12.5l3.2 3.2L17.2 8.7" stroke="#fff" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'; break;
+      case 'book': inner = '<path d="M6.5 7.2c2-.9 3.8-.7 5.5.6v10c-1.7-1.3-3.5-1.5-5.5-.6zM17.5 7.2c-2-.9-3.8-.7-5.5.6v10c1.7-1.3 3.5-1.5 5.5-.6z" fill="#fff"/>'; break;
+      case 'forced': inner = '<path d="M6.5 12h9M12.5 7.5l4.5 4.5-4.5 4.5" stroke="#fff" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'; break;
+      case 'miss': inner = '<path d="M8 8l8 8M16 8l-8 8" stroke="#fff" stroke-width="2.8" stroke-linecap="round"/>'; break;
+      default: {
+        const fs = c.symbol.length > 1 ? 11 : 15;
+        inner = `<text x="12" y="12.2" text-anchor="middle" dominant-baseline="central" font-size="${fs}" font-weight="900" fill="#fff" font-family="Arial,Helvetica,sans-serif" letter-spacing="-0.5">${c.symbol}</text>`;
+      }
+    }
+    return `<svg class="badge-svg ${extraClass || ''}" viewBox="0 0 24 24" aria-label="${c.label}"><circle cx="12" cy="12" r="11.5" fill="${c.color}"/><circle cx="12" cy="12" r="11.5" fill="none" stroke="rgba(0,0,0,.15)"/>${inner}</svg>`;
+  }
+
+  function renderBadge(pop) {
+    const board = $('board');
+    const old = board.querySelector('.badge');
+    if (old) old.remove();
+    if (!G || G.view === 0 || !showFeedback()) return;
+    const c = G.cls[G.view - 1];
+    if (!c) return;
+    const { c: col, r: row } = sqToCR(mTo(G.moves[G.view - 1].m));
+    const el = document.createElement('div');
+    el.className = 'badge' + (pop ? ' pop' : '') + ' b-' + c.cls;
+    el.style.left = Math.min(100 - 5.6, (col + 1) * 12.5 - 4.4) + '%';
+    el.style.top = Math.max(0, row * 12.5 - 1.6) + '%';
+    el.innerHTML = badgeSvg(c.cls);
+    el.title = R.CLASSES[c.cls].label;
+    board.appendChild(el);
+  }
+
+  function reviewArrows() {
+    if (!G || !G.reviewing || !G.reviewing.done || !G.showBest || G.view === 0) return null;
+    const c = G.cls[G.view - 1];
+    if (!c || !c.best || ['best', 'brilliant', 'great', 'book', 'forced'].includes(c.cls)) return null;
+    const from = E.sqParse(c.best.slice(0, 2)), to = E.sqParse(c.best.slice(2, 4));
+    return new Map([[from + '-' + to, 'best']]);
+  }
+
+  function viewEval() {
+    const res = anRes(G.view);
+    if (!res) return null;
+    const turn = G.fens[G.view].split(' ')[1] === 'w' ? WHITE : BLACK;
+    return R.toWhite(res, turn);
+  }
+
+  function renderEvalBar() {
+    const bar = $('evalBar');
+    const show = !!(G && (G.reviewing || settings.evalBar));
+    bar.classList.toggle('hidden', !show);
+    $('boardCol').classList.toggle('with-eval', show);
+    if (!show) return;
+    const e = viewEval();
+    bar.classList.toggle('flipped', flipped);
+    if (!e) { $('ebNum').textContent = ''; return; }
+    let w = e.win;
+    if (e.mate !== null) w = e.mate > 0 ? 100 : 0;
+    w = Math.max(3, Math.min(97, w));
+    $('ebFill').style.height = w + '%';
+    const txt = R.fmtEval(e).replace('+', '');
+    const num = $('ebNum');
+    num.textContent = txt;
+    const whiteAhead = e.mate !== null ? e.mate > 0 : e.cp >= 0;
+    num.className = 'eb-num ' + (whiteAhead ? 'w' : 'b');
+  }
+
+  // ----- review mode
+  function startReview() {
+    if (!G || !G.moves.length) return;
+    closeModal();
+    cancelBotThinking();
+    stopClock();
+    hintMove = null; arrows.clear(); marks.clear(); selected = -1;
+    G.reviewing = { done: false, progress: 0, tab: 'report', summary: null };
+    G.cls = [];
+    renderAll();
+    const game = G, n = G.moves.length;
+    let done = 0;
+    const jobs = [];
+    for (let p = 0; p <= n; p++) {
+      jobs.push(ensureAnalysis(p, REVIEW_MS, false).then(() => {
+        done++;
+        if (G === game && game.reviewing && !game.reviewing.done) { game.reviewing.progress = done / (n + 1); renderReviewProgress(); }
+      }));
+    }
+    Promise.all(jobs).then(() => {
+      if (G !== game || !game.reviewing) return;
+      for (let i = 0; i < n; i++) classifyMove(i);
+      game.reviewing.done = true;
+      game.reviewing.summary = summarize();
+      Sound.play('start', false);
+      renderAll();
+    });
+  }
+
+  function exitReview() {
+    if (!G) return;
+    G.reviewing = null;
+    G.view = G.moves.length;
+    renderAll();
+    if (!G.over) { startClock(); maybeBotMove(); }
+  }
+
+  function summarize() {
+    const side = (color) => {
+      const list = G.cls.filter((c) => c && c.mover === color);
+      const counts = {};
+      for (const k of R.ORDER) counts[k] = 0;
+      for (const c of list) if (counts[c.cls] !== undefined) counts[c.cls]++;
+      const acc = R.gameAccuracy(list.map((c) => c.acc));
+      return { counts, acc, rating: acc === null ? null : R.estimateRating(acc), moves: list.length };
+    };
+    return { w: side(WHITE), b: side(BLACK), opening: Book.openingName(Chess, G.fens) };
+  }
+
+  function renderReviewProgress() {
+    const el = $('rvProgress');
+    if (el && G.reviewing) {
+      el.style.width = Math.round(G.reviewing.progress * 100) + '%';
+      const t = $('rvProgressText');
+      if (t) t.textContent = `Analyzing… ${Math.round(G.reviewing.progress * 100)}%`;
+    }
+  }
+
+  const COACH = {
+    brilliant: ['A brilliant sacrifice! The engine loves it.', 'Brilliant! Giving up material for a winning attack.'],
+    great: ['The only good move here. Great find!', 'Great move! Everything else was much worse.'],
+    best: ['The best move in the position.', 'The engine agrees: this is the best move.'],
+    excellent: ['Almost as strong as the best move.', 'An excellent, accurate move.'],
+    good: ['A solid move, but there was something a bit better.'],
+    book: ['A well-known opening move.'],
+    inaccuracy: ['Not terrible, but there was a better move.'],
+    mistake: ['This lets the advantage slip.', 'A mistake — the opponent can take advantage.'],
+    miss: ['Your opponent slipped, but this doesn\'t punish it.', 'A missed chance to punish the last move.'],
+    blunder: ['This loses a lot. Ouch!', 'A big blunder that changes the game.'],
+    forced: ['The only legal move.'],
+  };
+
+  function whoName(color) { return G.mode === 'bot' ? (color === G.playerColor ? 'You' : G.bot.name) : colorName(color); }
+
+  function evalGraph() {
+    const n = G.moves.length;
+    const W = 300, H = 70;
+    const pts = [];
+    for (let p = 0; p <= n; p++) {
+      const res = anRes(p);
+      const turn = G.fens[p].split(' ')[1] === 'w' ? WHITE : BLACK;
+      const e = res ? R.toWhite(res, turn) : null;
+      pts.push(e ? Math.max(2, Math.min(98, e.mate !== null ? (e.mate > 0 ? 100 : 0) : e.win)) : 50);
+    }
+    const x = (p) => (n ? (p / n) * W : 0), y = (v) => H - (v / 100) * H;
+    let d = `M0,${H} `;
+    pts.forEach((v, p) => { d += `L${x(p).toFixed(1)},${y(v).toFixed(1)} `; });
+    d += `L${W},${H} Z`;
+    let dots = '';
+    G.cls.forEach((c, i) => {
+      if (!c || !['brilliant', 'great', 'mistake', 'blunder', 'miss'].includes(c.cls)) return;
+      dots += `<circle cx="${x(i + 1).toFixed(1)}" cy="${y(pts[i + 1]).toFixed(1)}" r="3.2" fill="${R.CLASSES[c.cls].color}" stroke="#fff" stroke-width="0.8"/>`;
+    });
+    const cur = `<line x1="${x(G.view)}" x2="${x(G.view)}" y1="0" y2="${H}" stroke="#81b64c" stroke-width="1.5"/>`;
+    return `<svg class="rv-graph" id="rvGraph" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      <rect width="${W}" height="${H}" fill="#403d39"/><path d="${d}" fill="#fff"/>
+      <line x1="0" x2="${W}" y1="${H / 2}" y2="${H / 2}" stroke="#888" stroke-width="0.5" stroke-dasharray="3 3"/>${cur}${dots}</svg>`;
+  }
+
+  function renderReview() {
+    const panel = $('reviewPanel');
+    if (!G || !G.reviewing) { panel.classList.add('hidden'); $('moves').classList.remove('hidden'); return; }
+    const rv = G.reviewing;
+    panel.classList.remove('hidden');
+    const report = rv.tab === 'report' || !rv.done;
+    panel.classList.toggle('full', report);
+    $('moves').classList.toggle('hidden', report);
+    if (!rv.done) {
+      panel.innerHTML = `<div class="rv-loading">
+        <div class="coach-row"><div class="coach">🎓</div><div class="speech">Let me look at your game… I'm checking every move with the engine.</div></div>
+        <div class="progress"><div class="bar" id="rvProgress" style="width:${Math.round(rv.progress * 100)}%"></div></div>
+        <div class="progress-text" id="rvProgressText">Analyzing… ${Math.round(rv.progress * 100)}%</div></div>`;
+      return;
+    }
+    const sm = rv.summary;
+    if (report) {
+      const w = playerInfo(WHITE), b = playerInfo(BLACK);
+      const me = G.mode === 'bot' ? (G.playerColor === WHITE ? sm.w : sm.b) : null;
+      let line = 'Here\'s how the game went.';
+      if (me && me.acc !== null) {
+        const acc = me.acc;
+        line = acc >= 90 ? 'Wow, that was an amazingly accurate game!' : acc >= 75 ? 'Nice game! You played quite accurately.' : acc >= 55 ? 'A decent game with some ups and downs.' : 'A tough game — let\'s see where it went wrong.';
+        const myCounts = G.playerColor === WHITE ? sm.w.counts : sm.b.counts;
+        if (myCounts.brilliant) line += ' And you found a brilliant move! 💎';
+        else if (myCounts.great) line += ' You found a great move too!';
+      }
+      const rows = R.ORDER.map((k) => `<tr class="r-${k}"><td class="n" style="color:${R.CLASSES[k].color}">${sm.w.counts[k]}</td>
+        <td class="lbl">${badgeSvg(k, 'ti')}<span>${R.CLASSES[k].label}</span></td><td class="n" style="color:${R.CLASSES[k].color}">${sm.b.counts[k]}</td></tr>`).join('');
+      const fmtAcc = (x) => (x === null ? '–' : x.toFixed(1));
+      panel.innerHTML = `
+        <div class="coach-row"><div class="coach">🎓</div><div class="speech">${line}</div></div>
+        ${evalGraph()}
+        <table class="rv-table">
+          <tr class="players"><td><div class="avatar" style="background:${w.bg}">${w.avatar}</div><small>${w.name}</small></td><td></td><td><div class="avatar" style="background:${b.bg}">${b.avatar}</div><small>${b.name}</small></td></tr>
+          <tr class="acc"><td><span class="accbox white">${fmtAcc(sm.w.acc)}</span></td><td class="lbl c">Accuracy</td><td><span class="accbox black">${fmtAcc(sm.b.acc)}</span></td></tr>
+          ${rows}
+          <tr class="rating"><td class="n">${sm.w.rating || '–'}</td><td class="lbl c">Game Rating</td><td class="n">${sm.b.rating || '–'}</td></tr>
+        </table>
+        ${sm.opening ? `<div class="rv-opening">📖 ${sm.opening}</div>` : ''}
+        <button class="btn-play" id="rvStart">Start Review ▶</button>`;
+      $('rvStart').onclick = () => { rv.tab = 'moves'; if (G.view === G.moves.length || G.view === 0) G.view = 0; goTo(1); renderReview(); };
+    } else {
+      let html;
+      if (G.view === 0) {
+        html = `<div class="coach-row"><div class="coach">🎓</div><div class="speech">Let's step through the game. Press ▶ or the → key.</div></div>`;
+      } else {
+        const c = G.cls[G.view - 1];
+        const mv = G.moves[G.view - 1];
+        const meta = R.CLASSES[c.cls];
+        const lines = COACH[c.cls];
+        let extra = '';
+        if (c.cls === 'book' && Book.openingName(Chess, G.fens.slice(0, G.view + 1))) extra = `<div class="sub">${Book.openingName(Chess, G.fens.slice(0, G.view + 1))}</div>`;
+        const notBest = c.bestSan && !['best', 'brilliant', 'great', 'book', 'forced'].includes(c.cls);
+        if (notBest) extra += `<div class="sub">Best was <b class="bestmv">${c.bestSan}</b></div>`;
+        html = `<div class="coach-row"><div class="coach">🎓</div><div class="speech">
+            <div class="cls-line" style="color:${meta.color}">${badgeSvg(c.cls, 'ti')}<span><b>${mv.san}</b> ${meta.text}</span><span class="ev">${R.fmtEval(c.after)}</span></div>
+            <div class="why">${whoName(c.mover)} — ${lines[(G.view * 7) % lines.length]}</div>${extra}</div></div>`;
+      }
+      panel.innerHTML = html + evalGraph();
+    }
+    if (!report) {
+      const list = $('moves'), cur = list.querySelector('.mv.cur');
+      if (cur) list.scrollTop = cur.offsetTop - list.offsetTop - list.clientHeight / 2;
+    }
+    const g = $('rvGraph');
+    if (g) g.onclick = (e) => { const r = g.getBoundingClientRect(); goTo(Math.round(((e.clientX - r.left) / r.width) * G.moves.length)); if (rv.tab === 'report') { rv.tab = 'moves'; renderReview(); } };
+  }
+
+  // ----- sound test (settings)
+  function renderSoundTest() {
+    const groups = [
+      ['Moves', [['move', 'Move'], ['capture', 'Capture'], ['castle', 'Castle'], ['check', 'Check'], ['promote', 'Promote'], ['checkmate', 'Checkmate']]],
+      ['Game', [['start', 'Game start'], ['win', 'Win'], ['lose', 'Loss'], ['draw', 'Draw'], ['lowtime', 'Low time'], ['illegal', 'Illegal']]],
+      ['Move feedback', [['brilliant'], ['great'], ['best'], ['inaccuracy'], ['mistake'], ['miss'], ['blunder']]],
+    ];
+    $('soundTest').innerHTML = groups.map(([g, items]) => `<div class="st-group"><small>${g}</small><div class="st-grid">${items.map(([k, label]) => {
+      const fb = R.CLASSES[k];
+      return `<button class="st-btn${fb ? ' fb' : ''}" data-sound="${k}">${fb ? badgeSvg(k, 'ti') : '▶'}<span>${label || fb.label}</span></button>`;
+    }).join('')}</div></div>`).join('');
+    $('soundTest').querySelectorAll('.st-btn').forEach((b) => {
+      b.onclick = () => {
+        Sound.unlock();
+        Sound.play(b.dataset.sound, true);
+        b.classList.remove('playing'); void b.offsetWidth; b.classList.add('playing');
+        if (b.dataset.sound === 'brilliant') { b.classList.add('sparkle'); setTimeout(() => b.classList.remove('sparkle'), 1500); }
+      };
+    });
   }
 
   // ---------------------------------------------------------------- PGN
@@ -948,6 +1386,13 @@
     bind('optLegal', 'legal'); bind('optCoords', 'coords'); bind('optAnim', 'anim');
     bind('optSound', 'sound', () => { Sound.setEnabled(settings.sound); updateSoundBtn(); });
     bind('optQueen', 'autoQueen'); bind('optChat', 'chat');
+    bind('optFeedback', 'feedback', () => { if (G) { liveFeedback(); renderMoves(); updateButtons(); } });
+    bind('optEvalBar', 'evalBar', () => { if (G) liveFeedback(); });
+    const vol = $('optVolume');
+    vol.value = settings.volume;
+    vol.oninput = () => { settings.volume = +vol.value; Sound.setVolume(settings.volume / 100); saveSettings(); };
+    vol.onchange = () => Sound.play('move', true);
+    renderSoundTest();
   }
   function updateSoundBtn() { $('soundBtn').textContent = settings.sound ? '🔊' : '🔇'; }
 
@@ -975,7 +1420,19 @@
 
     $('hintBtn').onclick = hint;
     $('undoBtn').onclick = takeback;
-    $('flipBtn').onclick = () => { flipped = !flipped; closePromotion(); renderAll(); };
+    $('flipBtn').onclick = $('flipBtn2').onclick = () => { flipped = !flipped; closePromotion(); renderAll(); };
+    $('feedbackBtn').onclick = () => {
+      settings.feedback = !settings.feedback; saveSettings();
+      toast(settings.feedback ? 'Move feedback on ✨' : 'Move feedback off');
+      liveFeedback(); renderAll();
+    };
+    $('reviewBtn').onclick = () => {
+      if (G && !G.over) confirmBox('Review now?', 'Reviewing a game in progress will show you the engine\'s opinion. You can keep playing afterwards.', 'Review', startReview);
+      else startReview();
+    };
+    $('rvBestBtn').onclick = () => { G.showBest = !G.showBest; renderBoard(); updateButtons(); };
+    $('rvReportBtn').onclick = () => { if (G.reviewing) { G.reviewing.tab = G.reviewing.tab === 'report' ? 'moves' : 'report'; renderReview(); } };
+    $('rvExitBtn').onclick = exitReview;
     $('resignBtn').onclick = resign;
     $('pgnBtn').onclick = downloadPgn;
     $('copyBtn').onclick = copyPgn;
@@ -1001,5 +1458,5 @@
 
   init();
   // expose for debugging/tests
-  window.__chessApp = { get game() { return G; }, newGame, applyMove, goHome };
+  window.__chessApp = { get game() { return G; }, newGame, applyMove, goHome, startReview };
 })();

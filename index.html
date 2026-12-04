@@ -63,14 +63,19 @@
       <div class="game-layout">
         <div class="board-col" id="boardCol">
           <div class="player-bar" id="barTop"></div>
-          <div class="board-wrap">
-            <div class="board" id="board"></div>
+          <div class="board-row">
+            <div class="evalbar hidden" id="evalBar"><div class="eb-fill" id="ebFill"></div><span class="eb-num" id="ebNum"></span></div>
+            <div class="board-wrap">
+              <div class="board" id="board"></div>
+            </div>
           </div>
           <div class="player-bar" id="barBottom"></div>
         </div>
         <aside class="side-panel">
           <div class="sp-head" id="spHead"></div>
           <div class="status" id="status"></div>
+          <div class="opening hidden" id="openingName"></div>
+          <div class="review hidden" id="reviewPanel"></div>
           <div class="moves" id="moves"></div>
           <div class="nav-row">
             <button class="nav-btn" id="navFirst" title="First move">⏮</button>
@@ -78,14 +83,22 @@
             <button class="nav-btn" id="navNext" title="Next move (→)">▶</button>
             <button class="nav-btn" id="navLast" title="Latest move">⏭</button>
           </div>
-          <div class="action-row">
+          <div class="action-row five game-actions">
             <button class="act" id="hintBtn" title="Show the best move"><span>💡</span>Hint</button>
             <button class="act" id="undoBtn" title="Take back your last move"><span>↩️</span>Takeback</button>
+            <button class="act" id="feedbackBtn" title="Show move indicators (Brilliant, Best, Blunder…) while you play"><span>✨</span>Feedback</button>
             <button class="act" id="flipBtn" title="Flip board (F)"><span>🔄</span>Flip</button>
             <button class="act" id="resignBtn" title="Resign"><span>🏳️</span>Resign</button>
           </div>
-          <div class="action-row small">
+          <div class="action-row review-actions hidden" id="reviewActions">
+            <button class="act" id="rvBestBtn" title="Show the engine's best move"><span>🎯</span>Best move</button>
+            <button class="act" id="rvReportBtn"><span>📊</span>Report</button>
+            <button class="act" id="flipBtn2" title="Flip board (F)"><span>🔄</span>Flip</button>
+            <button class="act" id="rvExitBtn"><span>✖</span>Exit review</button>
+          </div>
+          <div class="action-row four">
             <button class="act" id="newBtn">New game</button>
+            <button class="act review-cta" id="reviewBtn">⭐ Game Review</button>
             <button class="act" id="pgnBtn">Download PGN</button>
             <button class="act" id="copyBtn">Copy PGN</button>
           </div>
@@ -105,12 +118,19 @@
       <h2>Settings</h2>
       <div class="opt-label">Board</div>
       <div class="themes" id="themeList"></div>
+      <label class="toggle"><input type="checkbox" id="optFeedback"> Move feedback during games (Brilliant, Best, Blunder…)</label>
+      <label class="toggle"><input type="checkbox" id="optEvalBar"> Evaluation bar during games</label>
       <label class="toggle"><input type="checkbox" id="optLegal"> Show legal moves</label>
       <label class="toggle"><input type="checkbox" id="optCoords"> Show coordinates</label>
       <label class="toggle"><input type="checkbox" id="optAnim"> Animate pieces</label>
       <label class="toggle"><input type="checkbox" id="optSound"> Sounds</label>
       <label class="toggle"><input type="checkbox" id="optQueen"> Always promote to queen</label>
       <label class="toggle"><input type="checkbox" id="optChat"> Bot chat messages</label>
+      <div class="opt-label">Volume</div>
+      <input type="range" id="optVolume" min="0" max="100" class="vol">
+      <div class="opt-label">Sound test</div>
+      <p class="hint-text">Tap any sound to hear it. No brilliant move required. 😉</p>
+      <div class="sound-test" id="soundTest"></div>
       <button class="btn-play small" id="settingsClose">Done</button>
     </div>
   </div>
@@ -120,6 +140,7 @@
   <script src="js/engine.js"></script>
   <script src="js/book.js"></script>
   <script src="js/ai.js"></script>
+  <script src="js/review.js"></script>
   <script src="js/bots.js"></script>
   <script src="js/sound.js"></script>
   <script src="js/app.js"></script>
