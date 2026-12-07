@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bot Trading Desk</title>
+<meta name="claude:search" content="A live-updating desk for a set of paper-trading bots: account value and today's change, one card per bot with what it holds and is waiting for, open positions with profit and loss, and a feed of recent orders. Laid out like a printed medicine box in green, pink and black. Also known as a trading dashboard, portfolio tracker or bot monitor.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a trading desk's status board, factual and quick to scan
+   IDEA: a printed medicine box: hard rectangles, one green block, one pink block, black type
+   PICTURE: the account block: equity large, today's change, a bar of what each bot holds
+   COLOUR and TYPE: white, emerald #00a86b, pale pink #ffd6e0, black; night #04140d; Schibsted Grotesk
+   LAYOUT: top band cut into two blocks, bot cards in a row of rectangles, then positions and order feed */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#04140d);--ink:light-dark(#0a0a0a,#eafff4);--soft:light-dark(#5a5a5a,#9cc4b0);--line:light-dark(#0a0a0a,#2b5a45);--em:#00a86b;--emInk:light-dark(#00703f,#3be39a);--pink:light-dark(#ffd6e0,#3a1d26);--pinkInk:light-dark(#8a1238,#ff9db8);--card:light-dark(#fff,#071d13)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:1240px;margin:0 auto;padding:clamp(16px,3vw,40px) max(4vw,16px)}
+.box{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);border:2px solid var(--line)}
+.acct{background:var(--em);color:#04140d;padding:clamp(20px,3vw,36px)}
+.acct h1{margin:0 0 6px;font-size:17px;font-weight:600}
+.eq{font-size:clamp(40px,7vw,64px);font-weight:800;line-height:1.02;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.chg{font-size:20px;font-weight:600;margin-top:6px;font-variant-numeric:tabular-nums}
+.alloc{display:flex;height:22px;margin-top:22px;border:2px solid #04140d;background:#fff}
+.alloc span{height:100%;border-right:2px solid #04140d}.alloc span:last-child{border-right:0}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:8px;font-size:13px}
+.legend i{display:inline-block;width:10px;height:10px;border:1.5px solid #04140d;margin-right:5px;vertical-align:-1px}
+.mkt{background:var(--pink);color:var(--pinkInk);padding:clamp(20px,3vw,36px);border-left:2px solid var(--line);display:flex;flex-direction:column;gap:10px}
+.mkt .big{font-size:32px;font-weight:800;line-height:1.05;color:var(--ink)}
+.mkt p{margin:0;font-size:15px}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;background:var(--pinkInk);margin-right:8px;vertical-align:2px}
+.open .dot{background:var(--em);animation:pulse 2s infinite}
+@keyframes pulse{50%{opacity:.35}}@media(prefers-reduced-motion:reduce){.open .dot{animation:none}}
+h2{font-size:22px;margin:36px 0 12px;font-weight:800}
+.bots{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));border:2px solid var(--line);border-right:0;border-bottom:0}
+.bot{background:var(--card);padding:16px;border-right:2px solid var(--line);border-bottom:2px solid var(--line);display:flex;flex-direction:column;gap:6px}
+.bot b{font-size:17px}.bot .st{font-weight:600;font-size:14px;align-self:flex-start;padding:2px 8px;border:1.5px solid var(--line)}
+.st.hold{background:var(--em);color:#04140d;border-color:var(--em)}.st.wait{background:var(--pink);color:var(--pinkInk)}
+.bot p{margin:0;font-size:14px;color:var(--soft)}.bot .when{font-size:13px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:left;font-size:15px}
+th{font-size:13px;font-weight:600;color:var(--soft);border-bottom:2px solid var(--line)}
+td.n,th.n{text-align:right;white-space:nowrap}
+.up{color:var(--emInk);font-weight:600}.down{color:var(--pinkInk);font-weight:600}
+.side{font-weight:600;font-size:13px;padding:1px 7px;border:1.5px solid currentColor}
+.empty{padding:18px;border:2px dashed var(--line);color:var(--soft)}
+.note{font-size:13px;color:var(--soft);margin-top:28px}
+.note a{color:inherit}
+@media(max-width:700px){.box{grid-template-columns:1fr}.mkt{border-left:0;border-top:2px solid var(--line)}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--soft)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<div class="wrap">
+  <section class="box" id="account">
+    <div class="acct">
+      <h1>Paper account value</h1>
+      <div class="eq" id="eq">—</div>
+      <div class="chg" id="chg">Waiting for the first snapshot…</div>
+      <div class="alloc" id="alloc" aria-label="How the account is used right now"></div>
+      <div class="legend" id="legend"></div>
+    </div>
+    <div class="mkt" id="mkt">
+      <div class="big"><span class="dot"></span><span id="mktState">—</span></div>
+      <p id="mktNext"></p>
+      <p id="asof">Loading…</p>
+    </div>
+  </section>
+
+  <h2 id="bots-h">The bots</h2>
+  <div class="bots" id="bots"></div>
+
+  <h2 id="pos-h">Open positions</h2>
+  <div id="pos"></div>
+
+  <h2 id="ord-h">Recent orders</h2>
+  <div id="ord"></div>
+
+  <p class="note">Paper trading only: no real money. The page updates by itself whenever a new snapshot of the account is saved. Between snapshots, Alpaca's own paper dashboard shows second-by-second prices: <a href="https://app.alpaca.markets/paper/dashboard/overview">app.alpaca.markets</a>.</p>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money = (v, sign) => v == null ? "—" : (sign && v > 0 ? "+" : v < 0 ? "−" : "") + "$" + Math.abs(v).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const pct = v => v == null ? "" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v * 100).toFixed(2) + "%";
+const cls = v => v > 0 ? "up" : v < 0 ? "down" : "";
+const et = iso => { try { return new Date(iso).toLocaleString("en-US", {timeZone: "America/New_York", weekday: "short", hour: "numeric", minute: "2-digit"}) + " ET"; } catch (e) { return iso; } };
+const ago = iso => { const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : Math.round(m / 1440) + " days ago"; };
+const COLORS = {"Gold trend": "#e8b923", "QQQ day trader": "#1d5cff", "BTC + ETH trend": "#f7931a", "Altcoin breakouts": "#8b5cf6", "Swing trade": "#04140d", "Forced day trader": "#ff4f8b", "Other": "#999"};
+let last = null;
+
+function render(d) {
+  last = d;
+  const today = d.equity - d.last_equity;
+  $("eq").textContent = money(d.equity);
+  $("chg").innerHTML = `<span class="${cls(today) ? "" : ""}">${esc(money(today, true))} (${esc(pct(today / d.last_equity))}) today</span>`;
+  const used = {};
+  for (const p of d.positions || []) used[p.bot] = (used[p.bot] || 0) + Math.abs(p.value || 0);
+  const total = Math.max(d.equity, Object.values(used).reduce((a, b) => a + b, 0));
+  const parts = Object.entries(used).map(([b, v]) => ({b, v}));
+  parts.push({b: "Cash", v: Math.max(0, total - parts.reduce((a, p) => a + p.v, 0))});
+  $("alloc").innerHTML = parts.filter(p => p.v > 0).map(p => `<span style="width:${(p.v / total * 100).toFixed(2)}%;background:${p.b === "Cash" ? "#fff" : (COLORS[p.b] || "#999")}" title="${esc(p.b)}: ${esc(money(p.v))}"></span>`).join("");
+  $("legend").innerHTML = parts.filter(p => p.v > 0).map(p => `<span><i style="background:${p.b === "Cash" ? "#fff" : (COLORS[p.b] || "#999")}"></i>${esc(p.b)} ${esc(money(p.v))}</span>`).join("");
+  $("mkt").classList.toggle("open", !!d.market_open);
+  $("mktState").textContent = d.market_open ? "Stock market open" : "Stock market closed";
+  $("mktNext").textContent = d.market_open ? "Closes " + et(d.next_close) : "Opens " + et(d.next_open) + ". Crypto trades around the clock.";
+  $("asof").textContent = "Snapshot taken " + et(d.as_of) + " (" + ago(d.as_of) + ")";
+
+  $("bots").innerHTML = (d.bots || []).map(b => `<div class="bot" id="bot-${esc(b.id)}">
+      <b>${esc(b.name)}</b>
+      <span class="st ${b.holding ? "hold" : "wait"}">${esc(b.state)}</span>
+      <p>${esc(b.detail)}</p>
+      <p class="when">${esc(b.schedule)}${b.last_run ? " · last ran " + esc(ago(b.last_run)) : ""}</p>
+    </div>`).join("") || `<div class="bot"><p>No bot information in this snapshot.</p></div>`;
+
+  const pos = d.positions || [];
+  $("pos").innerHTML = pos.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Bot</th><th>Symbol</th><th class="n">Quantity</th><th class="n">Bought at</th><th class="n">Now</th><th class="n">Value</th><th class="n">Profit / loss</th><th class="n">Today</th></tr></thead><tbody>` +
+    pos.map(p => `<tr><td>${esc(p.bot)}</td><td><b>${esc(p.symbol)}</b></td><td class="n">${esc((p.qty ?? 0).toLocaleString("en-US", {maximumFractionDigits: 6}))}</td><td class="n">${esc(money(p.avg_price))}</td><td class="n">${esc(money(p.price))}</td><td class="n">${esc(money(p.value))}</td><td class="n ${cls(p.pnl)}">${esc(money(p.pnl, true))} <small>${esc(pct(p.pnl_pct))}</small></td><td class="n ${cls(p.pnl_today)}">${esc(money(p.pnl_today, true))}</td></tr>`).join("") + `</tbody></table></div>`
+    : `<div class="empty">No open positions. Every bot is in cash, waiting for its signal.</div>`;
+
+  const ords = (d.orders || []).slice().sort((a, b) => String(b.time).localeCompare(String(a.time))).slice(0, 40);
+  $("ord").innerHTML = ords.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Time</th><th>Bot</th><th>Symbol</th><th>Side</th><th>Type</th><th class="n">Quantity</th><th class="n">Price</th><th>Status</th></tr></thead><tbody>` +
+    ords.map(o => {
+      const price = o.fill_price != null ? money(o.fill_price) : o.stop_price != null ? "stop " + money(o.stop_price) : "—";
+      const qty = o.qty != null ? o.qty.toLocaleString("en-US", {maximumFractionDigits: 6}) : o.notional != null ? money(o.notional) : "—";
+      const sideCls = o.side === "buy" ? "up" : "down";
+      return `<tr><td>${esc(et(o.time))}</td><td>${esc(o.bot)}</td><td><b>${esc(o.symbol)}</b></td><td><span class="side ${sideCls}">${esc(o.side === "buy" ? "Buy" : "Sell")}</span></td><td>${esc(o.type)}</td><td class="n">${esc(qty)}</td><td class="n">${esc(price)}</td><td>${esc(o.status === "new" || o.status === "accepted" ? "waiting" : o.status)}</td></tr>`;
+    }).join("") + `</tbody></table></div>`
+    : `<div class="empty">No orders in the last few days.</div>`;
+}
+
+setInterval(() => { if (last) $("asof").textContent = "Snapshot taken " + et(last.as_of) + " (" + ago(last.as_of) + ")"; }, 60000);
+
+(async () => {
+  const db = await claude.use("db");
+  if (!db) { $("asof").textContent = "Sign in to Claude to see the account snapshot."; return; }
+  let timer = setTimeout(() => { $("asof").textContent = "Can't reach the saved snapshot yet. It will appear when the connection returns."; }, 10000);
+  db.doc("snapshot/latest").onSnapshot(s => {
+    if (!s.metadata.fromCache) clearTimeout(timer);
+    if (s.exists) render(s.data());
+    else if (!s.metadata.fromCache) { clearTimeout(timer); $("asof").textContent = "No snapshot saved yet."; }
+  }, e => { clearTimeout(timer); $("asof").textContent = "The snapshot couldn't be loaded (" + e.code + ")."; });
+})();
+}
+</script>
+</body>
+</html>
